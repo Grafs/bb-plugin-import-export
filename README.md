@@ -18,7 +18,7 @@
 From a terminal connected to your bb server, run:
 
 ```powershell
-bb plugin install 'git:https://github.com/Grafs/bb-plugin-import-export.git@semver:^0.1.2'
+bb plugin install 'git:https://github.com/Grafs/bb-plugin-import-export.git@semver:~0.1.2'
 ```
 
 Open **Settings → Other → Import/Export**. Tested with bb 0.51.0 on Windows.
