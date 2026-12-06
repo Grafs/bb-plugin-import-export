@@ -1,36 +1,49 @@
-# Import/Export for bb
+# Import/Export for BB
 
-**Move the parts of your bb setup you want to keep.** Save a backup on one machine, review it on another, and choose what to restore.
+## About BB
 
-![Export settings with independent file and settings checkboxes for each plugin](screenshots/export.png)
+BB brings coding agents such as Claude Code and Codex into one extensible workspace. You can run agents in separate threads, organize work by project, and step in while they work.
 
-## What you can move
+[Official BB website](https://getbb.app/) · [Guide to working with agents](https://getbb.app/guides/orchestrate-coding-agents)
 
-| Choose | What goes in the backup |
-| --- | --- |
-| **Plugins** | Select files and settings independently for each plugin. Filter the list by name or by bundled and custom plugins. |
-| **bb settings and skills** | Portable app preferences and the skills stored in your bb profile. |
-| **MCP connections** | Portable Model Context Protocol server definitions and settings. Set up credentials on the destination. |
-| **Projects, threads, and chats** | Project records, conversation history, attachments, and portable paths. Restore external project folders separately. |
+## What Import/Export does
 
-## Install
+Import/Export creates a ZIP backup of selected BB data. Keep a copy before moving to another computer, or open a backup and restore just the parts you need.
 
-From a terminal connected to your bb server, run:
+- **BB settings** · Back up portable app preferences and configuration.
+- **Plugins** · Choose files and settings independently for each plugin. Search by name, filter by origin, or select an entire column for the plugins shown.
+- **BB skills** · Carry over the skills saved in your BB profile.
+- **MCP connections** · Transfer Model Context Protocol server definitions and portable settings. Set up credentials again on the destination.
+- **Projects, threads, and chats** · Restore project records, conversation history, and attachments. Copy project folders separately and point BB to their new locations.
+- **Restore preview** · See which sections and plugins are in the archive before you import. Review the destination paths when the archive includes them.
+- **Saved choices** · Reopen the plugin with your export selections and folder. The plugin also remembers your choices for the last reviewed archive.
+
+## Export a backup
+
+Choose a destination folder, then turn on the categories you want in the backup. Under **Plugins**, select **Files**, **Settings**, or both for each plugin. Click **Export backup** to save the archive.
+
+![Full Export form with the destination folder, all five data groups, per-plugin Files and Settings, and the Export backup button](screenshots/export.png)
+
+## Import a backup
+
+Open a backup archive and review its contents. Choose what to restore, expand **Destination paths** if you need to point BB to a new folder, and click **Import backup**. Restart BB when prompted.
+
+![Full Import form with the backup archive, all five data groups, per-plugin Files and Settings, expanded Destination paths, and the Import backup button](screenshots/import.png)
+
+Use a compatible BB version on the destination. Start with the same version you used to make the backup. Import can replace data in the sections you select, so use archives you trust and store them privately.
+
+## Install and update
+
+From a terminal connected to your BB server, run the install command.
 
 ```powershell
 bb plugin install 'git:https://github.com/Grafs/bb-plugin-import-export.git@semver:~0.1.2'
 ```
 
-Open **Settings → Other → Import/Export**. Tested with bb 0.51.0 on Windows.
+Open **Settings → Other → Import/Export**. The plugin was tested with BB 0.51.0 on Windows.
 
-To update, open **Settings → Updates** with **Plugin updates** enabled under **Settings → Experiments**, or run `bb plugin update import-export-release`. The install command follows compatible releases in the `0.1` series.
+The installation tracks compatible releases in the `0.1` series. To update in the app, enable **Plugin updates** under **Settings → Experiments**, then open **Settings → Updates**. You can also update from the terminal.
 
-## Move a backup
-
-1. In **Export**, choose a folder and select the categories you want. For plugins, choose **Files**, **Settings**, or both. Click **Export backup**.
-2. Install Import/Export on the destination using the same bb release. In **Import**, open the backup and review what it contains.
-3. Choose what to restore and adjust **Destination paths** if your folders have moved. Click **Import backup**, then restart bb when prompted.
-
-![Import review showing the available plugin files, settings, and skills](screenshots/import.png)
-
-Import replaces matching data in the sections you select. Use a backup you trust and keep backup files private. The plugin remembers your choices between visits.
+```powershell
+bb plugin update import-export-release
+```
