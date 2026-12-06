@@ -22,13 +22,13 @@ Import/Export creates a ZIP backup of selected BB data. Keep a copy before movin
 
 Choose a destination folder, then turn on the categories you want in the backup. Under **Plugins**, select **Files**, **Settings**, or both for each plugin. Click **Export backup** to save the archive.
 
-![Full Export form with the destination folder, all five data groups, per-plugin Files and Settings, and the Export backup button](screenshots/export.png)
+![Full Export form with the destination folder, all five data groups, per-plugin Files and Settings, and the Export backup button](screenshots/export-full.png)
 
 ## Import a backup
 
 Open a backup archive and review its contents. Choose what to restore, expand **Destination paths** if you need to point BB to a new folder, and click **Import backup**. Restart BB when prompted.
 
-![Full Import form with the backup archive, all five data groups, per-plugin Files and Settings, expanded Destination paths, and the Import backup button](screenshots/import.png)
+![Full Import form with the backup archive, all five data groups, per-plugin Files and Settings, expanded Destination paths, and the Import backup button](screenshots/import-full.png)
 
 Use a compatible BB version on the destination. Start with the same version you used to make the backup. Import can replace data in the sections you select, so use archives you trust and store them privately.
 
