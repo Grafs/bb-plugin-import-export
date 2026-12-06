@@ -1,0 +1,88 @@
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, selectionSchema, slugSchema, type Job, type TransferMode } from "./model.ts";
+import { browse } from "./picker.ts";
+import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, profileFor } from "./transfer.ts";
+
+const target = z.enum(["folder", "archive"]);
+export const rpcContract = defineRpcContract({
+  defaults: { input: z.null(), output: z.object({
+    folder: z.string(), defaultFolder: z.string(), plugins: pluginOptionsSchema,
+    exportPreferences: exportPreferencesSchema.nullable(), importPreferences: importPreferencesSchema.nullable(),
+  }) },
+  rememberFolder: { input: z.object({ path: z.string().trim().max(4096) }), output: z.object({ path: z.string() }) },
+  rememberExport: { input: exportPreferencesSchema, output: z.null() },
+  rememberImport: { input: importPreferencesSchema.nullable(), output: z.null() },
+  browse: { input: z.object({ path: pathSchema, kind: target }), output: z.object({ path: z.string(), parent: z.string(), items: z.array(z.object({ path: z.string(), label: z.string(), directory: z.boolean() })) }) },
+  inspect: { input: z.object({ path: pathSchema }), output: inspectionSchema },
+  exportStart: { input: z.object({ path: pathSchema, selection: selectionSchema, plugins: pluginSelectionSchema.optional() }), output: runningJobSchema },
+  importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: selectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional() }), output: runningJobSchema },
+  job: { input: z.null(), output: jobSchema.nullable() },
+});
+
+const message = (error: unknown, fallback: string) => {
+  if (error instanceof z.ZodError) return "The backup format or its contents are invalid.";
+  if (error instanceof Error && error.message) return error.message.slice(0, 600);
+  return fallback;
+};
+
+export default async function plugin(bb: BbPluginApi) {
+  const profile = await profileFor(bb.server.experimental_dataDir);
+  const homeFolder = join(profile.home, ".bb");
+  const defaultFolder = await stat(homeFolder).then((value) => value.isDirectory() ? homeFolder : profile.data, () => profile.data);
+  let job: Job | null = null;
+  function start(mode: TransferMode, work: () => Promise<Job>) {
+    if (job?.state === "running") throw new Error("A transfer is already running.");
+    const running = { state: "running" as const, mode };
+    job = running;
+    void work().then((result) => { job = result; }, (error: unknown) => {
+      job = { state: "error", mode, message: message(error, "The transfer failed.") };
+    });
+    return running;
+  }
+
+  bb.rpc.register(rpcContract, {
+    defaults: async () => {
+      const [folder, exportPreferences, importPreferences, plugins] = await Promise.all([
+        bb.storage.kv.get<string>("exportFolder"),
+        bb.storage.kv.get("exportPreferences"),
+        bb.storage.kv.get("importPreferences"),
+        listPlugins(profile),
+      ]);
+      return {
+        folder: folder ?? defaultFolder, defaultFolder, plugins,
+        exportPreferences: exportPreferencesSchema.safeParse(exportPreferences).data ?? null,
+        importPreferences: importPreferencesSchema.safeParse(importPreferences).data ?? null,
+      };
+    },
+    rememberFolder: async ({ path }) => {
+      const folder = path ? await exportFolder(path) : defaultFolder;
+      if (path) await bb.storage.kv.set("exportFolder", folder);
+      else await bb.storage.kv.delete("exportFolder");
+      return { path: folder };
+    },
+    rememberExport: async (preferences) => {
+      await bb.storage.kv.set("exportPreferences", preferences);
+      return null;
+    },
+    rememberImport: async (preferences) => {
+      if (preferences) await bb.storage.kv.set("importPreferences", preferences);
+      else await bb.storage.kv.delete("importPreferences");
+      return null;
+    },
+    browse: ({ path, kind }) => browse(path, kind),
+    inspect: async ({ path }) => {
+      try { return await inspectProfile(profile, path); }
+      catch (error) { throw new Error(message(error, "The archive could not be read.")); }
+    },
+    exportStart: ({ path, selection, plugins }) => start("export", async () => {
+      const folder = await exportFolder(path);
+      await bb.storage.kv.set("exportFolder", folder);
+      return { state: "exported", ...await exportProfile(profile, folder, selection, plugins) };
+    }),
+    importStart: ({ path, fingerprint, selection, paths, plugins }) => start("import", async () => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins) })),
+    job: () => job,
+  });
+}
