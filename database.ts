@@ -37,6 +37,40 @@ const pluginFields = ["id", "version", "enabled", "enabled_follows_default", "in
 const importedPluginFields = [...pluginFields, "root_dir", "source", "source_path", "source_kind", "active_artifact_id", "removed_at"];
 const secretKey = /(?:secret|password|auth(?:orization)?|credential|api[-_]?key|access[-_]?token|refresh[-_]?token)/i;
 const inProgress = new Set(["active", "pending", "starting", "stopping"]);
+const projectAppearancePlugin = "projects-as-codex";
+const projectAppearancePrefix = "project-appearance:";
+
+// Match the file image and appearance contract of Projects & Chats.
+export const projectAppearancesSchema = z.array(z.strictObject({
+  projectId: slugSchema,
+  appearance: z.strictObject({
+    icon: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("catalog"), name: z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/).max(80) }),
+      z.strictObject({ kind: z.literal("image"), url: z.string().max(26 + 240 * 1024)
+        .regex(/^data:image\/(?:png|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/) }),
+    ]).nullable(),
+    color: z.string().regex(/^#[0-9a-f]{6}$/i).nullable(),
+  }),
+}));
+export type ProjectAppearances = z.infer<typeof projectAppearancesSchema>;
+
+export function exportProjectAppearances(db: Connection): ProjectAppearances {
+  const rows = db.prepare(`SELECT p.id AS projectId, kv.value FROM projects p
+    JOIN plugin_kv kv ON kv.key = ? || p.id AND kv.plugin_id = ?
+    ORDER BY p.id`).all(projectAppearancePrefix, projectAppearancePlugin) as { projectId: string; value: string }[];
+  return projectAppearancesSchema.parse(rows.map(({ projectId, value }) => ({ projectId, appearance: JSON.parse(value) })));
+}
+
+export function applyProjectAppearances(db: Connection, projects: Row[], appearances: ProjectAppearances) {
+  const ids = new Set(projects.map(({ id }) => id));
+  const updated_at = Date.now();
+  const rows = appearances.map(({ projectId, appearance }) => {
+    if (!ids.delete(projectId)) throw new Error("An archived appearance has no matching project or appears more than once.");
+    return { plugin_id: projectAppearancePlugin, key: projectAppearancePrefix + projectId,
+      value: JSON.stringify(appearance), updated_at };
+  });
+  insertRows(db, "plugin_kv", rows);
+}
 
 export function safeSettings(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(safeSettings);

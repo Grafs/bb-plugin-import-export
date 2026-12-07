@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { readZip, writeZip, type Archive } from "./archive.ts";
 import { exportConfig, prepareConfig, readOptional } from "./config.ts";
-import { applyTables, database, dbPath, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, schemaVersion, storedPluginIds, tablesSchema, type Row, type Tables } from "./database.ts";
+import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
 import { categories, pluginOriginSchema, slugSchema, type Category, type Inspection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
@@ -17,6 +17,7 @@ const excludedState = /^(?:dist|imported-source|preserved-source|host-data|bridg
 const fileRoots = ["attachments", "thread-storage"];
 const displayName = z.object({ bb: z.object({ name: z.string().trim().min(1).max(500) }) });
 const originFile = "plugin-origins.json";
+const projectAppearancesFile = "appearances.json";
 const archivedOrigins = z.record(slugSchema, pluginOriginSchema);
 
 function pluginOrigin(sourceKind: unknown): PluginOrigin | undefined {
@@ -125,14 +126,16 @@ export async function exportProfile(profile: Profile, folder: string, requested:
     let inventory: ReturnType<typeof availablePlugins>;
     let plugins: PluginSelection;
     let selection: Category[];
+    let projectAppearances: ProjectAppearances;
     try {
-      ({ schema, roots, data, inventory, plugins, selection } = db.transaction(() => {
+      ({ schema, roots, data, inventory, plugins, selection, projectAppearances } = db.transaction(() => {
         const roots = pluginRoots(db);
         for (const [id, directory] of roots) paths.plugin(directory, id);
         const inventory = availablePlugins(db);
         const plugins = selectedPlugins(inventory.plugins, requested, pluginSelection);
         const selection = selectedCategories(requested, plugins);
-        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, selection, paths, plugins) };
+        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, selection, paths, plugins),
+          projectAppearances: selection.includes("projects") ? exportProjectAppearances(db) : [] };
       })());
     } finally { db.close(); }
     const config = await exportConfig(profile, paths, selection);
@@ -176,6 +179,9 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           await expectedCopy(join(profile.data, "skills"), join(stage, "skills"), { followLinks: true, skip: excludePrivateFiles, skipped });
           break;
         case "projects":
+          if (projectAppearances.length) {
+            await writeFile(join(stage, projectAppearancesFile), JSON.stringify(projectAppearances), { mode: 0o600 });
+          }
           for (const [root, items] of [["attachments", tables.projects], ["thread-storage", tables.threads]] as const) {
             for (const { id } of items) {
               const key = slugSchema.parse(id);
@@ -321,12 +327,17 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       const data = new Map<Category, Tables>();
       const configs = new Map<Category, unknown>();
       let native: z.infer<typeof nativeSchema> = [];
+      let projectAppearances: ProjectAppearances = [];
       for (const category of categories) {
         if (!selection.includes(category)) continue;
         const content = payload.parse(JSON.parse(await readFile(join(stage, category, "data.json"), "utf8")));
         data.set(category, content.tables);
         if (content.config !== undefined) configs.set(category, content.config);
-        if (category === "projects") native = content.native ?? [];
+        if (category === "projects") {
+          native = content.native ?? [];
+          const appearances = await readOptional(join(stage, "projects", projectAppearancesFile));
+          if (appearances !== undefined) projectAppearances = projectAppearancesSchema.parse(JSON.parse(appearances));
+        }
       }
       const pluginIds = new Set<string>();
       const roots = pluginRoots(db);
@@ -381,7 +392,10 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       }
 
       // Validate row constraints before applying any staged changes. Recheck them under the commit lock.
-      const apply = () => applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins);
+      const apply = () => {
+        applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins);
+        if (projectAppearances.length) applyProjectAppearances(db, data.get("projects")!.projects, projectAppearances);
+      };
       db.exec("BEGIN IMMEDIATE");
       try { apply(); } finally { db.exec("ROLLBACK"); }
       try {
