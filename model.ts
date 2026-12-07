@@ -26,16 +26,35 @@ export const pluginSelectionSchema = z.object({
   settings: z.array(slugSchema),
 }).strict();
 export type PluginSelection = z.infer<typeof pluginSelectionSchema>;
+export const itemCategories = ["skills", "mcp"] as const;
+export type ItemCategory = typeof itemCategories[number];
+const itemId = z.string().min(1);
+export const itemSelectionSchema = z.object({
+  skills: z.array(itemId),
+  mcp: z.array(itemId),
+}).strict();
+export type ItemSelection = z.infer<typeof itemSelectionSchema>;
+const itemOptionSchema = z.object({
+  id: itemId, name: z.string().min(1), source: z.string().optional(), mappings: z.array(slugSchema).optional(),
+});
+export const itemOptionsSchema = z.object({
+  skills: z.array(itemOptionSchema),
+  mcp: z.array(itemOptionSchema),
+});
+export type ItemOptions = z.infer<typeof itemOptionsSchema>;
+export const isItemCategory = (category: Category): category is ItemCategory => category === "skills" || category === "mcp";
 const savedCategoriesSchema = z.array(categorySchema).max(categories.length);
 export const exportPreferencesSchema = z.object({
   selection: savedCategoriesSchema,
   excludedPlugins: pluginSelectionSchema,
+  excludedItems: itemSelectionSchema.optional(),
 });
 export const importPreferencesSchema = z.object({
   path: pathSchema,
   fingerprint: fingerprintSchema,
   selection: savedCategoriesSchema,
   plugins: pluginSelectionSchema,
+  items: itemSelectionSchema.optional(),
   paths: z.record(slugSchema, z.string().max(4096)),
 });
 export type ImportPreferences = z.infer<typeof importPreferencesSchema>;
@@ -71,6 +90,7 @@ const manifestFields = {
 export const manifestSchema = z.discriminatedUnion("version", [
   z.object({ ...manifestFields, version: z.literal(1) }).strict(),
   z.object({ ...manifestFields, version: z.literal(2), plugins: z.array(archivedPluginSchema) }).strict(),
+  z.object({ ...manifestFields, version: z.literal(3), plugins: z.array(archivedPluginSchema) }).strict(),
 ]);
 
 export type Manifest = z.infer<typeof manifestSchema>;
@@ -81,6 +101,7 @@ export const inspectionSchema = z.object({
   categories: selectionSchema,
   createdAt: z.string(),
   plugins: pluginOptionsSchema,
+  items: itemOptionsSchema,
   paths: z.array(z.object({ id: slugSchema, label: z.string(), category: categorySchema, path: z.string() })),
   warnings: z.array(z.string()),
 });

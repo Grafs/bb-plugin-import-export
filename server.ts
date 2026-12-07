@@ -2,14 +2,14 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, selectionSchema, slugSchema, type Job, type TransferMode } from "./model.ts";
+import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, selectionSchema, slugSchema, type Job, type TransferMode } from "./model.ts";
 import { browse } from "./picker.ts";
-import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, profileFor } from "./transfer.ts";
+import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, listTransferItems, profileFor } from "./transfer.ts";
 
 const target = z.enum(["folder", "archive"]);
 export const rpcContract = defineRpcContract({
   defaults: { input: z.null(), output: z.object({
-    folder: z.string(), defaultFolder: z.string(), plugins: pluginOptionsSchema,
+    folder: z.string(), defaultFolder: z.string(), plugins: pluginOptionsSchema, items: itemOptionsSchema,
     exportPreferences: exportPreferencesSchema.nullable(), importPreferences: importPreferencesSchema.nullable(),
   }) },
   rememberFolder: { input: z.object({ path: z.string().trim().max(4096) }), output: z.object({ path: z.string() }) },
@@ -17,8 +17,8 @@ export const rpcContract = defineRpcContract({
   rememberImport: { input: importPreferencesSchema.nullable(), output: z.null() },
   browse: { input: z.object({ path: pathSchema, kind: target }), output: z.object({ path: z.string(), parent: z.string(), items: z.array(z.object({ path: z.string(), label: z.string(), directory: z.boolean() })) }) },
   inspect: { input: z.object({ path: pathSchema }), output: inspectionSchema },
-  exportStart: { input: z.object({ path: pathSchema, selection: selectionSchema, plugins: pluginSelectionSchema.optional() }), output: runningJobSchema },
-  importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: selectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional() }), output: runningJobSchema },
+  exportStart: { input: z.object({ path: pathSchema, selection: selectionSchema, plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
+  importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: selectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
   job: { input: z.null(), output: jobSchema.nullable() },
 });
 
@@ -45,14 +45,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     defaults: async () => {
-      const [folder, exportPreferences, importPreferences, plugins] = await Promise.all([
+      const [folder, exportPreferences, importPreferences, plugins, items] = await Promise.all([
         bb.storage.kv.get<string>("exportFolder"),
         bb.storage.kv.get("exportPreferences"),
         bb.storage.kv.get("importPreferences"),
         listPlugins(profile),
+        listTransferItems(profile),
       ]);
       return {
-        folder: folder ?? defaultFolder, defaultFolder, plugins,
+        folder: folder ?? defaultFolder, defaultFolder, plugins, items,
         exportPreferences: exportPreferencesSchema.safeParse(exportPreferences).data ?? null,
         importPreferences: importPreferencesSchema.safeParse(importPreferences).data ?? null,
       };
@@ -77,12 +78,12 @@ export default async function plugin(bb: BbPluginApi) {
       try { return await inspectProfile(profile, path); }
       catch (error) { throw new Error(message(error, "The archive could not be read.")); }
     },
-    exportStart: ({ path, selection, plugins }) => start("export", async () => {
+    exportStart: ({ path, selection, plugins, items }) => start("export", async () => {
       const folder = await exportFolder(path);
       await bb.storage.kv.set("exportFolder", folder);
-      return { state: "exported", ...await exportProfile(profile, folder, selection, plugins) };
+      return { state: "exported", ...await exportProfile(profile, folder, selection, plugins, items) };
     }),
-    importStart: ({ path, fingerprint, selection, paths, plugins }) => start("import", async () => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins) })),
+    importStart: ({ path, fingerprint, selection, paths, plugins, items }) => start("import", async () => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins, items) })),
     job: () => job,
   });
 }

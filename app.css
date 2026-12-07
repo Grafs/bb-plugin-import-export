@@ -128,6 +128,7 @@
 .bie-th, .bie-tbody { scrollbar-gutter: stable; scrollbar-width: thin; }
 .bie-tbody { max-height: 17rem; overflow-y: auto; overscroll-behavior: contain; }
 .bie-tr { display: grid; grid-template-columns: minmax(0, 1fr) 88px 88px; align-items: center; min-height: 34px; padding: 0 10px; }
+.bie-item-table .bie-tr { grid-template-columns: minmax(0, 1fr) 88px; }
 .bie-tr > span:not(:first-child) { display: flex; align-items: center; justify-content: center; }
 .bie-tbody .bie-tr + .bie-tr { border-top: 1px solid color-mix(in srgb, var(--bie-fg) 6%, transparent); }
 .bie-tbody .bie-tr:hover { background: var(--bie-soft); }

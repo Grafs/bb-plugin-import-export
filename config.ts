@@ -2,12 +2,17 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { z } from "zod";
-import { type Category } from "./model.ts";
-import { type ExportPaths, type Profile, mapStrings } from "./paths.ts";
+import { type Category, type ItemOptions, type ItemSelection } from "./model.ts";
+import { type ExportPaths, type Profile, mapStrings, portableMappings } from "./paths.ts";
 
 const record = z.record(z.string(), z.unknown());
 type Config = z.infer<typeof record>;
 const connectionMap = z.record(z.string(), record);
+const mcpConfig = z.object({ codex: connectionMap, claude: connectionMap }).strict();
+const providerLabels = { codex: "Codex", claude: "Claude Code" } as const;
+const providers = ["codex", "claude"] as const;
+const skillRootsSchema = z.object({ sharedSkillRoots: z.object({ user: z.array(z.string()), project: z.array(z.string()) }) });
+const sharedSkillRootsId = "shared-roots";
 
 export async function readOptional(path: string) {
   try { return await readFile(path, "utf8"); }
@@ -68,7 +73,7 @@ function connectionSettings(value: unknown) {
   return Object.fromEntries(Object.entries(serverMap).map(([name, data]) => [name, portableConnection(data)]));
 }
 
-export async function exportConfig(profile: Profile, paths: ExportPaths, selection: Category[]) {
+export async function readTransferConfig(profile: Profile, selection: Category[]) {
   const result = new Map<Category, unknown>();
   if (selection.includes("settings") || selection.includes("skills")) {
     const config = await loadSettings(profile);
@@ -78,15 +83,51 @@ export async function exportConfig(profile: Profile, paths: ExportPaths, selecti
   if (selection.includes("mcp")) {
     const [codex, claude] = await Promise.all([readOptional(codexConfig(profile)), readOptional(claudeConfig(profile))]);
     result.set("mcp", {
-      codex: connectionSettings(codex === undefined ? undefined : parse(codex).mcp_servers),
-      claude: connectionSettings(claude === undefined ? undefined : record.parse(JSON.parse(claude)).mcpServers),
+      codex: parse(codex ?? "").mcp_servers ?? {},
+      claude: (claude === undefined ? undefined : record.parse(JSON.parse(claude)).mcpServers) ?? {},
     });
+  }
+  return result;
+}
+
+export function configItems(configs: Map<Category, unknown>): ItemOptions {
+  const roots = configs.has("skills") ? skillRootsSchema.parse(configs.get("skills")).sharedSkillRoots : undefined;
+  const connections = configs.has("mcp") ? mcpConfig.parse(configs.get("mcp")) : undefined;
+  return {
+    skills: roots && (roots.user.length || roots.project.length) ? [{
+      id: sharedSkillRootsId, name: "Shared skill folders", source: "BB settings", mappings: portableMappings(roots),
+    }] : [],
+    mcp: connections ? providers.flatMap((provider) => Object.entries(connections[provider]).map(([name, config]) => ({
+      id: `${provider}:${name}`, name, source: providerLabels[provider], mappings: portableMappings(config),
+    }))).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) : [],
+  };
+}
+
+export function filterConfigItems(configs: Map<Category, unknown>, items?: ItemSelection) {
+  if (!items) return configs;
+  const result = new Map(configs);
+  if (!items.skills.includes(sharedSkillRootsId)) result.delete("skills");
+  if (result.has("mcp")) {
+    const connections = mcpConfig.parse(result.get("mcp"));
+    const selected = new Set(items.mcp);
+    result.set("mcp", Object.fromEntries(providers.map((provider) => [provider, Object.fromEntries(
+      Object.entries(connections[provider]).filter(([name]) => selected.has(`${provider}:${name}`)),
+    )])));
+  }
+  return result;
+}
+
+export function exportConfig(configs: Map<Category, unknown>, paths: ExportPaths, selection: Category[]) {
+  const result = new Map([...configs].filter(([category]) => selection.includes(category)));
+  if (result.has("mcp")) {
+    const connections = mcpConfig.parse(result.get("mcp"));
+    result.set("mcp", { codex: connectionSettings(connections.codex), claude: connectionSettings(connections.claude) });
   }
   for (const [category, data] of result) result.set(category, mapStrings(data, (value) => paths.encode(value, category)));
   return result;
 }
 
-function restoreConnections(incoming: unknown, current: unknown) {
+function restoreConnections(incoming: unknown, current: unknown, selective: boolean) {
   const destination = current === undefined ? {} : connectionMap.parse(current);
   const servers = connectionSettings(incoming);
   for (const [name, config] of Object.entries(servers)) {
@@ -100,10 +141,10 @@ function restoreConnections(incoming: unknown, current: unknown) {
       }
     }
   }
-  return servers;
+  return selective ? { ...destination, ...servers } : servers;
 }
 
-export async function prepareConfig(profile: Profile, configs: Map<Category, unknown>, decode: (value: string) => string, stage: (destination: string, body: string) => Promise<void>) {
+export async function prepareConfig(profile: Profile, configs: Map<Category, unknown>, decode: (value: string) => string, stage: (destination: string, body: string) => Promise<void>, selective = false) {
   if (configs.has("settings") || configs.has("skills")) {
     const current = await loadSettings(profile);
     const original = JSON.stringify(current);
@@ -116,18 +157,22 @@ export async function prepareConfig(profile: Profile, configs: Map<Category, unk
       current.customModels = managed.customModels;
     }
     if (configs.has("skills")) {
-      const files = z.object({ user: z.array(z.string()), project: z.array(z.string()) });
-      current.sharedSkillRoots = files.parse(record.parse(mapStrings(configs.get("skills"), decode)).sharedSkillRoots);
+      const incoming = skillRootsSchema.parse(mapStrings(configs.get("skills"), decode)).sharedSkillRoots;
+      const existing = skillRootsSchema.safeParse(current).data?.sharedSkillRoots;
+      current.sharedSkillRoots = selective && existing ? {
+        user: [...new Set([...existing.user, ...incoming.user])],
+        project: [...new Set([...existing.project, ...incoming.project])],
+      } : incoming;
     }
     if (JSON.stringify(current) !== original) await stage(configPath(profile), JSON.stringify(current, null, 2) + "\n");
   }
   if (configs.has("mcp")) {
-    const incoming = z.object({ codex: connectionMap, claude: connectionMap }).strict().parse(mapStrings(configs.get("mcp"), decode));
+    const incoming = mcpConfig.parse(mapStrings(configs.get("mcp"), decode));
     const [codexText, claudeText] = await Promise.all([readOptional(codexConfig(profile)), readOptional(claudeConfig(profile))]);
     const codex = codexText ? parse(codexText) : {};
     const claude = claudeText ? record.parse(JSON.parse(claudeText)) : {};
-    const codexServers = restoreConnections(incoming.codex, codex.mcp_servers);
-    const claudeServers = restoreConnections(incoming.claude, claude.mcpServers);
+    const codexServers = restoreConnections(incoming.codex, codex.mcp_servers, selective);
+    const claudeServers = restoreConnections(incoming.claude, claude.mcpServers, selective);
     if (JSON.stringify(codexServers) !== JSON.stringify(codex.mcp_servers ?? {})) {
       codex.mcp_servers = codexServers as typeof codex.mcp_servers;
       await stage(codexConfig(profile), stringify(codex));

@@ -107,3 +107,12 @@ export function mapStrings(value: unknown, transform: (text: string) => string):
   if (value instanceof Date) return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapStrings(item, transform)]));
 }
+
+export function portableMappings(value: unknown) {
+  const ids = new Set<string>();
+  mapStrings(value, (text) => {
+    for (const [, id] of text.matchAll(variable)) if (id.startsWith("path-")) ids.add(id);
+    return text;
+  });
+  return [...ids];
+}

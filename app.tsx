@@ -1,14 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { definePluginApp, experimental_Icon as HostIcon, useRpc } from "@get-bb/plugin-sdk/app";
-import { categories, labels, pluginCategories, releasePluginId, type Category, type ImportPreferences, type Inspection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
+import { categories, isItemCategory, labels, pluginCategories, releasePluginId, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
 import type { rpcContract } from "./server.ts";
 import { mountOtherSection } from "./settings-navigation.ts";
 import "./app.css";
 
 type Picker = "folder" | "archive";
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
-type ChoicesState = Pick<ImportPreferences, "selection" | "plugins">;
-type ArchiveReview = { inspection: Inspection; draft: ImportPreferences };
+type ChoicesState = Pick<ImportPreferences, "selection" | "plugins"> & { items: ItemSelection };
+type ImportDraft = ImportPreferences & ChoicesState;
+type ArchiveReview = { inspection: Inspection; draft: ImportDraft };
 type Origin = "all" | "bundled" | "custom";
 let preferenceWrites = Promise.resolve();
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -23,8 +24,8 @@ const pluginParts = Object.keys(pluginLabels) as PluginPart[];
 const isPluginCategory = (key: Category) => key === "plugins" || key === "pluginSettings";
 const categoryInfo: Record<Exclude<Category, "plugins" | "pluginSettings">, { icon: string; hint: string }> = {
   settings: { icon: "Settings", hint: "App preferences and configuration." },
-  skills: { icon: "Sparkles", hint: "Skills from your BB skills folder." },
-  mcp: { icon: "Plug", hint: "Saved MCP (Model Context Protocol) server connections." },
+  skills: { icon: "Sparkles", hint: "Skills installed in your BB profile." },
+  mcp: { icon: "Plug", hint: "Saved server connections for Codex and Claude Code." },
   projects: { icon: "MessagesSquare", hint: "Projects, threads, and full chat history." },
 };
 const defaultPlugins = (options: PluginOption[]): PluginSelection => ({
@@ -35,8 +36,15 @@ const withoutPlugins = (options: PluginSelection, excluded: PluginSelection): Pl
   files: options.files.filter((id) => !excluded.files.includes(id)),
   settings: options.settings.filter((id) => !excluded.settings.includes(id)),
 });
-const hasSelection = (selection: Category[], plugins: PluginSelection) => selection.some((key) =>
-  !isPluginCategory(key) || plugins[key === "plugins" ? "files" : "settings"].length > 0);
+const emptyItems: ItemOptions = { skills: [], mcp: [] };
+const defaultItems = (items: ItemOptions): ItemSelection => ({
+  skills: items.skills.map(({ id }) => id),
+  mcp: items.mcp.map(({ id }) => id),
+});
+const withoutItems = (items: ItemSelection, excluded?: ItemSelection): ItemSelection => ({
+  skills: items.skills.filter((id) => !excluded?.skills.includes(id)),
+  mcp: items.mcp.filter((id) => !excluded?.mcp.includes(id)),
+});
 /** Lucide outlines drawn inline, so the page does not depend on which names the host icon set knows. */
 const glyphs: Record<string, ReactNode> = {
   Upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" /></>,
@@ -66,14 +74,18 @@ function Icon({ name, className }: { name: string; fallback?: string; className?
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-const shortLabels = { settings: "settings", skills: "skills", mcp: "MCP connections", projects: "chat history" } as const;
-
 /** Counts what an export or import would include, for the footer summary. */
-function summarize(selection: Category[], plugins: PluginOption[], chosen: PluginSelection) {
-  const parts: string[] = selection.filter((key) => !isPluginCategory(key)).map((key) => shortLabels[key as keyof typeof shortLabels]);
-  const ids = new Set(plugins.map(({ id }) => id));
-  const count = new Set([...chosen.files, ...chosen.settings].filter((id) => ids.has(id))).size;
-  if (selection.some(isPluginCategory) && count) parts.splice(1, 0, plural(count, "plugin"));
+function summarize({ selection, plugins, items }: ChoicesState) {
+  const parts: string[] = [];
+  if (selection.includes("settings")) parts.push("settings");
+  const count = new Set([
+    ...(selection.includes("plugins") ? plugins.files : []),
+    ...(selection.includes("pluginSettings") ? plugins.settings : []),
+  ]).size;
+  if (count) parts.push(plural(count, "plugin"));
+  if (selection.includes("skills") && items.skills.length) parts.push(plural(items.skills.length, "skill item"));
+  if (selection.includes("mcp") && items.mcp.length) parts.push(plural(items.mcp.length, "MCP connection"));
+  if (selection.includes("projects")) parts.push("chat history");
   return parts;
 }
 
@@ -170,13 +182,69 @@ function PluginTable({ options, plugins, selection, change }: {
   </div>;
 }
 
-function Choices({ options, selected, change, plugins, pluginSelection, changePlugins }: {
+const itemLabels = {
+  skills: { singular: "Skill", plural: "skills" },
+  mcp: { singular: "Connection", plural: "connections" },
+} as const;
+
+function ItemTable({ category, options, selected, change }: {
+  category: ItemCategory;
+  options: ItemOptions[ItemCategory];
+  selected: string[];
+  change: (value: string[]) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const { singular, plural } = itemLabels[category];
+  const needle = query.trim().toLowerCase();
+  const visible = options.filter(({ name, source }) => !needle || [name, source].some((value) => value?.toLowerCase().includes(needle)));
+  const setMany = (ids: string[], on: boolean) => {
+    const affected = new Set(ids);
+    const remaining = selected.filter((id) => !affected.has(id));
+    change(on ? [...remaining, ...ids] : remaining);
+  };
+  if (!options.length) return <p className="bie-empty">No {plural} available.</p>;
+  const visibleIds = visible.map(({ id }) => id);
+  return <div className="bie-plugins">
+    <label className="bie-search">
+      <Icon name="Search" className="bie-icon" aria-hidden />
+      <input type="search" placeholder={`Filter ${plural}`} aria-label={`Filter ${plural}`} value={query}
+        onChange={(event) => setQuery(event.target.value)} spellCheck={false} />
+    </label>
+    <div className="bie-table bie-item-table" role="table" aria-label={labels[category]}>
+      <div className="bie-tr bie-th" role="row">
+        <span role="columnheader">{singular}</span>
+        <span role="columnheader">
+          <PartCheckbox label={`Select all shown ${plural}`} ids={visibleIds} selected={selected}
+            change={(on) => setMany(visibleIds, on)} />
+        </span>
+      </div>
+      <div className="bie-tbody">
+        {visible.map(({ id, name, source }) => <div className="bie-tr" role="row" key={id}>
+          <span role="cell" className="bie-plugin-name">
+            <span title={name}>{name}</span>
+            {source && <span className="bie-chip">{source}</span>}
+          </span>
+          <span role="cell">
+            <input type="checkbox" aria-label={source ? `${name} (${source})` : name}
+              checked={selected.includes(id)} onChange={(event) => setMany([id], event.target.checked)} />
+          </span>
+        </div>)}
+        {!visible.length && <p className="bie-empty">No {plural} match this filter.</p>}
+      </div>
+    </div>
+  </div>;
+}
+
+function Choices({ options, selected, change, plugins, pluginSelection, changePlugins, items, itemSelection, changeItems }: {
   options: Category[];
   selected: Category[];
   change: (value: Category[]) => void;
   plugins: PluginOption[];
   pluginSelection: PluginSelection;
   changePlugins: (value: PluginSelection) => void;
+  items: ItemOptions;
+  itemSelection: ItemSelection;
+  changeItems: (value: ItemSelection) => void;
 }) {
   const listId = useId();
   const pluginCategoriesInForm = options.filter(isPluginCategory);
@@ -200,12 +268,20 @@ function Choices({ options, selected, change, plugins, pluginSelection, changePl
       <button type="button" className="bie-link" onClick={() => change(allOn ? [] : [...options])}>{allOn ? "Clear all" : "Select all"}</button>
     </div>
     <div className="bie-rows">
-      {regular.map((key, index) => [
-        <Row key={key} icon={categoryInfo[key].icon} title={labels[key]} hint={categoryInfo[key].hint}>
-          <Switch label={labels[key]} checked={selected.includes(key)} onChange={(on) => toggle(key, on)} />
-        </Row>,
-        index === 0 && pluginRow,
-      ])}
+      {regular.map((key, index) => {
+        const on = selected.includes(key);
+        const item = isItemCategory(key) ? key : undefined;
+        const itemListId = item && `${listId}-${key}`;
+        return [
+          <Row key={key} icon={categoryInfo[key].icon} title={labels[key]}
+            hint={item && on ? `${itemSelection[item].length} of ${items[item].length} selected` : categoryInfo[key].hint}
+            extra={item && on && <div id={itemListId}><ItemTable category={item} options={items[item]} selected={itemSelection[item]}
+              change={(value) => changeItems({ ...itemSelection, [item]: value })} /></div>}>
+            <Switch label={labels[key]} controls={itemListId} checked={on} onChange={(value) => toggle(key, value)} />
+          </Row>,
+          index === 0 && pluginRow,
+        ];
+      })}
       {!regular.length && pluginRow}
     </div>
   </fieldset>;
@@ -309,7 +385,8 @@ function ImportExport() {
   const [defaultFolder, setDefaultFolder] = useState("");
   const [loadingPreferences, setLoadingPreferences] = useState(true);
   const [exportPlugins, setExportPlugins] = useState<PluginOption[]>([]);
-  const [exportChoices, setExportChoices] = useState<ChoicesState>(() => ({ selection: categories, plugins: defaultPlugins([]) }));
+  const [exportItems, setExportItems] = useState<ItemOptions>(emptyItems);
+  const [exportChoices, setExportChoices] = useState<ChoicesState>(() => ({ selection: categories, plugins: defaultPlugins([]), items: defaultItems(emptyItems) }));
   const savedImport = useRef<ImportPreferences | null>(null);
   const [filename, setFilename] = useState("");
   const [review, setReview] = useState<ArchiveReview>();
@@ -328,11 +405,13 @@ function ImportExport() {
       if (!active) return;
       setDefaultFolder(data.defaultFolder);
       setExportPlugins(data.plugins);
+      setExportItems(data.items);
       const plugins = defaultPlugins(data.plugins);
       const saved = data.exportPreferences;
       setExportChoices({
         selection: saved?.selection ?? categories,
         plugins: saved ? withoutPlugins(plugins, saved.excludedPlugins) : plugins,
+        items: withoutItems(defaultItems(data.items), saved?.excludedItems),
       });
       savedImport.current = data.importPreferences;
       setFilename(data.importPreferences?.path ?? "");
@@ -357,10 +436,10 @@ function ImportExport() {
         if (!live) return;
         const previous = savedImport.current;
         if (previous?.path === path && previous.fingerprint === inspection.fingerprint) {
-          setReview({ inspection, draft: previous });
+          setReview({ inspection, draft: { ...previous, items: previous.items ?? defaultItems(inspection.items) } });
         } else {
           const draft = { path, fingerprint: inspection.fingerprint, selection: inspection.categories,
-            plugins: defaultPlugins(inspection.plugins), paths: {} };
+            plugins: defaultPlugins(inspection.plugins), items: defaultItems(inspection.items), paths: {} };
           setReview({ inspection, draft });
           rememberImport(draft);
         }
@@ -400,7 +479,8 @@ function ImportExport() {
   function changeExport(choices: ChoicesState) {
     setExportChoices(choices);
     const excludedPlugins = withoutPlugins(defaultPlugins(exportPlugins), choices.plugins);
-    savePreference(() => rpc.call("rememberExport", { selection: choices.selection, excludedPlugins }));
+    const excludedItems = withoutItems(defaultItems(exportItems), choices.items);
+    savePreference(() => rpc.call("rememberExport", { selection: choices.selection, excludedPlugins, excludedItems }));
   }
 
   function rememberImport(draft: ImportPreferences | null) {
@@ -408,7 +488,7 @@ function ImportExport() {
     savePreference(() => rpc.call("rememberImport", draft));
   }
 
-  function changeImport(inspection: Inspection, draft: ImportPreferences) {
+  function changeImport(inspection: Inspection, draft: ImportDraft) {
     setReview({ inspection, draft });
     rememberImport(draft);
   }
@@ -440,18 +520,22 @@ function ImportExport() {
     setJob({ state: "running", mode });
     try {
       if (mode === "export") await rpc.call("exportStart", { path: folder || defaultFolder, ...exportChoices });
-      else if (review) await rpc.call("importStart", review.draft);
+      else if (review) await rpc.call("importStart", { ...review.draft, paths: Object.fromEntries(
+        mappings.filter(({ id }) => Object.hasOwn(review.draft.paths, id)).map(({ id }) => [id, review.draft.paths[id]]),
+      ) });
     } catch (error) {
       setJob({ state: "error", mode, message: errorText(error) });
     }
   }
 
-  const exportSummary = summarize(exportChoices.selection, exportPlugins, exportChoices.plugins);
-  const importSummary = review ? summarize(review.draft.selection, review.inspection.plugins, review.draft.plugins) : [];
-  const canExport = hasSelection(exportChoices.selection, exportChoices.plugins) && !!defaultFolder;
-  const canImport = !!review && !reviewing && hasSelection(review.draft.selection, review.draft.plugins);
+  const exportSummary = summarize(exportChoices);
+  const importSummary = review ? summarize(review.draft) : [];
+  const canExport = !!exportSummary.length && !!defaultFolder;
+  const canImport = !!review && !reviewing && !!importSummary.length;
   const created = review && new Date(review.inspection.createdAt);
-  const mappings = review ? review.inspection.paths.filter((item) => review.draft.selection.includes(item.category)) : [];
+  const mappings = review ? review.inspection.paths.filter(({ id, category }) => review.draft.selection.includes(category)
+    && (!isItemCategory(category) || review.inspection.items[category].some((item) =>
+      review.draft.items[category].includes(item.id) && item.mappings?.includes(id)))) : [];
 
   return <div className="bie">
     {error && <p role="alert" className="bie-alert bie-alert-error"><Icon name="CircleAlert" fallback="TriangleAlert" className="bie-icon" /><span>{error}</span></p>}
@@ -482,7 +566,8 @@ function ImportExport() {
           </div>
         </div>
         <Choices options={categories} selected={exportChoices.selection} change={(selection) => changeExport({ ...exportChoices, selection })}
-          plugins={exportPlugins} pluginSelection={exportChoices.plugins} changePlugins={(plugins) => changeExport({ ...exportChoices, plugins })} />
+          plugins={exportPlugins} pluginSelection={exportChoices.plugins} changePlugins={(plugins) => changeExport({ ...exportChoices, plugins })}
+          items={exportItems} itemSelection={exportChoices.items} changeItems={(items) => changeExport({ ...exportChoices, items })} />
       </fieldset>
       <footer className="bie-card-foot">
         <span className="bie-summary" aria-live="polite">
@@ -529,7 +614,9 @@ function ImportExport() {
           <Choices options={review.inspection.categories} selected={review.draft.selection}
             change={(selection) => changeImport(review.inspection, { ...review.draft, selection })}
             plugins={review.inspection.plugins} pluginSelection={review.draft.plugins}
-            changePlugins={(plugins) => changeImport(review.inspection, { ...review.draft, plugins })} />
+            changePlugins={(plugins) => changeImport(review.inspection, { ...review.draft, plugins })}
+            items={review.inspection.items} itemSelection={review.draft.items}
+            changeItems={(items) => changeImport(review.inspection, { ...review.draft, items })} />
           {review.inspection.warnings.length > 0 && <ul className="bie-alert bie-alert-warn bie-warnings">
             {review.inspection.warnings.map((message) => <li key={message}>{message}</li>)}
           </ul>}

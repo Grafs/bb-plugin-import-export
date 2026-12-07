@@ -5,10 +5,10 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { readZip, writeZip, type Archive } from "./archive.ts";
-import { exportConfig, prepareConfig, readOptional } from "./config.ts";
+import { configItems, exportConfig, filterConfigItems, prepareConfig, readOptional, readTransferConfig } from "./config.ts";
 import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
-import { categories, pluginOriginSchema, slugSchema, type Category, type Inspection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
+import { categories, isItemCategory, pluginOriginSchema, slugSchema, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
 import { exportSessions, importSessions, nativeSchema } from "./sessions.ts";
 
@@ -40,12 +40,12 @@ async function readPluginName(dir: string | undefined, id: string) {
   catch { return id; }
 }
 
-function sortPlugins<T extends { id: string; name: string }>(plugins: T[]) {
-  return plugins.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+function sortOptions<T extends { id: string; name: string }>(options: T[]) {
+  return options.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
 async function namePlugins(plugins: Omit<PluginOption, "name">[], roots: Map<string, string>) {
-  return sortPlugins(await Promise.all(plugins.map(async (plugin) => ({
+  return sortOptions(await Promise.all(plugins.map(async (plugin) => ({
     ...plugin, name: await readPluginName(roots.get(plugin.id), plugin.id),
   }))));
 }
@@ -67,6 +67,58 @@ export async function listPlugins(profile: Profile) {
   } finally { db.close(); }
 }
 
+const skillOption = (folder: string) => ({ id: `skill:${folder}`, name: folder });
+const portableSkillFolder = (folder: string) => safeRelative(folder) && !excludePrivateFiles(folder);
+
+async function installedSkills(profile: Profile): Promise<ItemOptions["skills"]> {
+  const path = join(profile.data, "skills");
+  if (!await statOptional(path)) return [];
+  const root = await realpath(path);
+  const options = await Promise.all((await entries(root)).map(async (entry) => {
+    if ((!entry.isDirectory() && !entry.isSymbolicLink()) || !portableSkillFolder(entry.name)) return [];
+    const skill = await stat(join(root, entry.name, "SKILL.md")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    });
+    return skill?.isFile() ? [skillOption(entry.name)] : [];
+  }));
+  return options.flat();
+}
+
+function itemsWithSkills(configs: Map<Category, unknown>, skills: ItemOptions["skills"]): ItemOptions {
+  const items = configItems(configs);
+  return { ...items, skills: sortOptions([...items.skills, ...skills]) };
+}
+
+export async function listTransferItems(profile: Profile) {
+  const [configs, skills] = await Promise.all([readTransferConfig(profile, ["skills", "mcp"]), installedSkills(profile)]);
+  return itemsWithSkills(configs, skills);
+}
+
+async function archiveItems(archive: Archive, selection: Category[]) {
+  const configs = new Map<Category, unknown>();
+  const skills: ItemOptions["skills"] = [];
+  for (const category of selection.filter(isItemCategory)) {
+    const { config } = payload.parse(await archive.json(`${category}/data.json`));
+    if (config !== undefined) configs.set(category, config);
+  }
+  if (selection.includes("skills")) {
+    for (const filename of archive.filenames) {
+      const [category, part, folder, file, ...rest] = filename.split("/");
+      if (category === "skills" && part === "skills" && file?.toUpperCase() === "SKILL.MD" && !rest.length && portableSkillFolder(folder)) {
+        skills.push(skillOption(folder));
+      }
+    }
+  }
+  return itemsWithSkills(configs, skills);
+}
+
+function selectedItems(options: ItemOptions, requested?: ItemSelection): ItemSelection {
+  return {
+    skills: options.skills.filter(({ id }) => !requested || requested.skills.includes(id)).map(({ id }) => id),
+    mcp: options.mcp.filter(({ id }) => !requested || requested.mcp.includes(id)).map(({ id }) => id),
+  };
+}
+
 function selectedPlugins(plugins: Omit<PluginOption, "name">[], selection: Category[], requested?: PluginSelection): PluginSelection {
   const files = requested && new Set(requested.files);
   const settings = requested && new Set(requested.settings);
@@ -76,9 +128,10 @@ function selectedPlugins(plugins: Omit<PluginOption, "name">[], selection: Categ
   };
 }
 
-function selectedCategories(selection: Category[], plugins: PluginSelection) {
+function selectedCategories(selection: Category[], plugins: PluginSelection, items?: ItemSelection) {
   const result = selection.filter((key) =>
-    (key !== "plugins" || plugins.files.length > 0) && (key !== "pluginSettings" || plugins.settings.length > 0));
+    (key !== "plugins" || plugins.files.length > 0) && (key !== "pluginSettings" || plugins.settings.length > 0)
+    && (!items || !isItemCategory(key) || items[key].length > 0));
   if (!result.length) throw new Error("Choose at least one item to transfer.");
   return result;
 }
@@ -110,7 +163,7 @@ async function expectedCopy(source: string, destination: string, options: Parame
   await copyTree(source, destination, options);
 }
 
-export async function exportProfile(profile: Profile, folder: string, requested: Category[], pluginSelection?: PluginSelection) {
+export async function exportProfile(profile: Profile, folder: string, requested: Category[], pluginSelection?: PluginSelection, itemSelection?: ItemSelection) {
   const target = await exportFolder(folder);
   const time = new Date().toISOString();
   const tmp = await mkdtemp(join(profile.data, ".bb-export-"));
@@ -119,6 +172,10 @@ export async function exportProfile(profile: Profile, folder: string, requested:
   const warn = (message: string) => warnings.add(message);
   const paths = new ExportPaths(profile);
   try {
+    const configs = await readTransferConfig(profile, requested);
+    const skills = itemSelection && requested.includes("skills") ? await installedSkills(profile) : [];
+    const items = itemSelection && selectedItems(itemsWithSkills(configs, skills), itemSelection);
+    const skillIds = new Set(items?.skills);
     const db = database(dbPath(profile), true);
     let data: ReturnType<typeof exportTables>;
     let schema: string;
@@ -133,12 +190,13 @@ export async function exportProfile(profile: Profile, folder: string, requested:
         for (const [id, directory] of roots) paths.plugin(directory, id);
         const inventory = availablePlugins(db);
         const plugins = selectedPlugins(inventory.plugins, requested, pluginSelection);
-        const selection = selectedCategories(requested, plugins);
-        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, selection, paths, plugins),
+        const selection = selectedCategories(requested, plugins, items);
+        const tableSelection = items ? selection.filter((category) => category !== "mcp") : selection;
+        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, tableSelection, paths, plugins),
           projectAppearances: selection.includes("projects") ? exportProjectAppearances(db) : [] };
       })());
     } finally { db.close(); }
-    const config = await exportConfig(profile, paths, selection);
+    const config = exportConfig(filterConfigItems(configs, items), paths, selection);
     const archivedFiles = new Set(plugins.files);
     const archivedSettings = new Set(plugins.settings);
     const options = await namePlugins(inventory.plugins.map(({ id }) => ({
@@ -147,7 +205,7 @@ export async function exportProfile(profile: Profile, folder: string, requested:
     for (const category of selection) {
       const stage = join(tmp, category);
       await mkdir(stage);
-      const tables = data.get(category)!;
+      const tables = data.get(category) ?? {};
       let native: z.infer<typeof nativeSchema> | undefined;
       const skipped = () => warn(`Some special files or links were omitted from ${category}.`);
       switch (category) {
@@ -175,9 +233,17 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           }
           break;
         }
-        case "skills":
-          await expectedCopy(join(profile.data, "skills"), join(stage, "skills"), { followLinks: true, skip: excludePrivateFiles, skipped });
+        case "skills": {
+          const source = join(profile.data, "skills");
+          const dest = join(stage, "skills");
+          const options = { followLinks: true, skip: excludePrivateFiles, skipped };
+          if (!items) await expectedCopy(source, dest, options);
+          else for (const skill of skills.filter(({ id }) => skillIds.has(id))) {
+            await expectedCopy(join(source, skill.name), join(dest, skill.name), options);
+            if (!await statOptional(join(dest, skill.name, "SKILL.md"))) throw new Error(`Installed skill ${skill.name} could not be read.`);
+          }
           break;
+        }
         case "projects":
           if (projectAppearances.length) {
             await writeFile(join(stage, projectAppearancesFile), JSON.stringify(projectAppearances), { mode: 0o600 });
@@ -203,7 +269,9 @@ export async function exportProfile(profile: Profile, folder: string, requested:
       const category = selection.includes("pluginSettings") ? "pluginSettings" : "plugins";
       await writeFile(join(tmp, category, originFile), JSON.stringify(origins), { mode: 0o600 });
     }
-    const manifest: Manifest = options.length ? { ...manifestFields, version: 2, plugins: options } : { ...manifestFields, version: 1 };
+    // Older versions restore whole sections, so they must reject item-selective backups.
+    const manifest: Manifest = items && selection.some(isItemCategory) ? { ...manifestFields, version: 3, plugins: options }
+      : options.length ? { ...manifestFields, version: 2, plugins: options } : { ...manifestFields, version: 1 };
     const name = `BB-backup-${time.replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const result = join(target, `${name}.zip`);
     tempFile = join(target, `.${name}.partial`);
@@ -257,8 +325,8 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
   finally { db.close(); }
   const originFor = (id: string) => origins.get(id) ?? (filenames.has(`plugins/sources/${id}/package.json`)
     ? "custom" : pluginOrigin(registrations.get(id)?.source_kind));
-  if (manifest.version === 2) {
-    return sortPlugins(manifest.plugins.filter(({ id }) => isPortablePlugin(id)).map((plugin) => ({
+  if (manifest.version !== 1) {
+    return sortOptions(manifest.plugins.filter(({ id }) => isPortablePlugin(id)).map((plugin) => ({
       ...plugin, ...originField(originFor(plugin.id)),
     })));
   }
@@ -271,7 +339,7 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
     }
   }
   if (!files.size && !settings.size) return [];
-  return sortPlugins(await Promise.all([...new Set([...files, ...settings])].map(async (id) => {
+  return sortOptions(await Promise.all([...new Set([...files, ...settings])].map(async (id) => {
     const packagePath = `plugins/sources/${id}/package.json`;
     const name = filenames.has(packagePath)
       ? pluginName(await archive.json(packagePath), id)
@@ -288,7 +356,8 @@ export async function inspectProfile(profile: Profile, path: string): Promise<In
     if (manifest.categories.includes("plugins") && (manifest.platform !== process.platform || manifest.arch !== process.arch)) {
       warnings.push("The backup is from a different platform. Plugins with native dependencies may need to be rebuilt on this computer.");
     }
-    return { fingerprint, categories: manifest.categories, createdAt: manifest.createdAt, warnings, plugins: await archivePlugins(profile, archive),
+    const [plugins, items] = await Promise.all([archivePlugins(profile, archive), archiveItems(archive, manifest.categories)]);
+    return { fingerprint, categories: manifest.categories, createdAt: manifest.createdAt, warnings, plugins, items,
       paths: manifest.mappings.map((entry) => ({ id: entry.id, category: entry.category, label: entry.label, path: defaultPath(profile, entry) })) };
   });
 }
@@ -304,13 +373,15 @@ async function validatePluginSource(id: string, folder: string) {
   }
 }
 
-export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection) {
+export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection, itemSelection?: ItemSelection) {
   return readZip(absolute(filename), async (archive) => {
     if (archive.fingerprint !== fingerprint) throw new Error("The archive changed. Review it again before importing.");
     if (!requested.every((category) => archive.manifest.categories.includes(category))) throw new Error("The archive does not include every selected category.");
     compatible(profile, archive.manifest);
     const plugins = selectedPlugins(await archivePlugins(profile, archive), requested, pluginSelection);
-    const selection = selectedCategories(requested, plugins);
+    const items = itemSelection || archive.manifest.version === 3 ? selectedItems(await archiveItems(archive, requested), itemSelection) : undefined;
+    const selection = selectedCategories(requested, plugins, items);
+    const skillIds = new Set(items?.skills);
     const files = new Set(plugins.files);
     const settings = new Set(plugins.settings);
     const stage = await mkdtemp(join(profile.data, ".bb-restore-"));
@@ -322,6 +393,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
         const [category, part, id] = filename.split("/");
         if (category === "plugins" && part === "sources") return files.has(id);
         if (category === "pluginSettings" && part === "state") return settings.has(id);
+        if (items && category === "skills" && part === "skills") return skillIds.has(skillOption(id).id);
         return true;
       });
       const data = new Map<Category, Tables>();
@@ -331,7 +403,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       for (const category of categories) {
         if (!selection.includes(category)) continue;
         const content = payload.parse(JSON.parse(await readFile(join(stage, category, "data.json"), "utf8")));
-        data.set(category, content.tables);
+        if (!items || category !== "mcp") data.set(category, content.tables);
         if (content.config !== undefined) configs.set(category, content.config);
         if (category === "projects") {
           native = content.native ?? [];
@@ -353,13 +425,18 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
         roots.set(id, target);
       }
       const decode = importPaths(profile, archive.manifest.mappings, overrides, roots);
-      await prepareConfig(profile, configs, decode, (path, content) => changes.text(path, content));
+      await prepareConfig(profile, filterConfigItems(configs, items), decode, (path, content) => changes.text(path, content), !!items);
       const replace = async (category: Category, part: string) => {
         const source = join(stage, category, part);
         await changes.stage(join(profile.data, part), await statOptional(source) ? source : undefined);
       };
       if (selection.includes("settings")) { await replace("settings", "AGENTS.md"); await replace("settings", "theme"); }
-      if (selection.includes("skills")) await replace("skills", "skills");
+      if (selection.includes("skills")) {
+        if (!items) await replace("skills", "skills");
+        else for (const skill of await entries(join(stage, "skills", "skills"))) {
+          await changes.stage(join(profile.data, "skills", skill.name), join(stage, "skills", "skills", skill.name), { moveSource: true });
+        }
+      }
 
       if (selection.includes("pluginSettings")) {
         for (const plugin of await entries(join(stage, "pluginSettings", "state"))) {

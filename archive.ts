@@ -149,7 +149,7 @@ export async function readZip<T>(file: string, action: (archive: Archive) => Pro
     }
     for (const category of manifest.categories) if (!entries.has(`${category}/data.json`)) throw new Error("A category is missing its data file.");
 
-    return await action({ manifest, fingerprint, filenames: entries.keys(), async json(path, maxBytes = Infinity) {
+    return await action({ manifest, fingerprint, get filenames() { return entries.keys(); }, async json(path, maxBytes = Infinity) {
       const entry = entries.get(path);
       if (!entry) throw new Error("A category is missing its data file.");
       if (entry.uncompressedSize > maxBytes) throw new Error("An archive metadata file is too large.");
