@@ -13,24 +13,25 @@ Import/Export creates a ZIP backup of selected BB data. Keep a copy before movin
 - **BB settings** · Back up portable app preferences and configuration.
 - **Plugins** · Choose files and settings independently for each plugin. Search by name, filter by origin, or select an entire column for the plugins shown.
 - **BB skills** · Choose individual skills saved in your BB profile. Plugin-provided skills travel with their plugins.
-- **MCP connections** · Choose individual Model Context Protocol server definitions saved for Codex or Claude Code. Set up credentials again on the destination.
 - **Projects, threads, and chats** · Restore project records, conversation history, and attachments. Copy project folders separately and point BB to their new locations.
 - **Restore preview** · See which sections and plugins are in the archive before you import. Review the destination paths when the archive includes them.
 - **Saved choices** · Reopen the plugin with your export selections and folder. The plugin also remembers your choices for the last reviewed archive.
 
 ## Export a backup
 
-Choose a destination folder, then turn on the categories you want in the backup. Under **Plugins**, select **Files**, **Settings**, or both for each plugin. Under **BB skills** and **MCP connections**, filter the list and check the items you want. Click **Export backup** to save the archive.
+Choose a destination folder, then turn on the categories you want in the backup. Under **Plugins**, select **Files**, **Settings**, or both for each plugin. Under **BB skills**, filter the list and check the skills you want. Click **Export backup** to save the archive.
 
-![Full Export form with the destination folder, all five data groups, per-plugin Files and Settings, and the Export backup button](screenshots/export-full.png)
+![Example Export form showing the destination folder and per-plugin Files and Settings](screenshots/export-full.png)
 
 ## Import a backup
 
 Open a backup archive and review its contents. Choose what to restore, expand **Destination paths** if you need to point BB to a new folder, and click **Import backup**. Restart BB when prompted.
 
-![Full Import form with the backup archive, all five data groups, per-plugin Files and Settings, expanded Destination paths, and the Import backup button](screenshots/import-full.png)
+![Example Import form showing the backup archive, per-plugin Files and Settings, and destination paths](screenshots/import-full.png)
 
-Use a compatible BB version on the destination. Backups made with individual skill or connection selection require an Import/Export version that supports that selection. When restoring skills or connections, existing items outside the selection stay in place. Use archives you trust and store them privately.
+MCP connection transfer is temporarily unavailable. Older backups that also contain skills, settings, plugins, or projects can still restore those sections.
+
+Use a compatible BB version on the destination. Backups made with individual skill selection require an Import/Export version that supports that selection. Restoring selected skills preserves the other skills on the destination. Use archives you trust and store them privately.
 
 ## Install and update
 

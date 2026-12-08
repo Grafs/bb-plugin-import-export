@@ -9,7 +9,7 @@
   },
   "bb": {
     "name": "Import/Export",
-    "description": "Back up and restore selected BB settings, plugins, skills, MCP connections, and workspace history.",
+    "description": "Back up and restore selected BB settings, plugins, skills, and workspace history.",
     "branding": {
       "icon": "Archive"
     },

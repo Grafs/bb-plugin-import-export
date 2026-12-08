@@ -14,8 +14,14 @@ export const labels = {
 export const categories = Object.keys(labels) as (keyof typeof labels)[];
 export const categorySchema = z.enum(categories);
 export type Category = z.infer<typeof categorySchema>;
+// Re-enable MCP transfer once it uses BB's own connection store.
+export const transferCategories: Category[] = categories.filter((category) => category !== "mcp");
+export const unavailableTransferMessage = "MCP connection transfer is temporarily unavailable.";
 export const selectionSchema = z.array(categorySchema).min(1).max(categories.length)
   .refine((keys) => new Set(keys).size === keys.length, "Choose each category only once.");
+export const transferSelectionSchema = selectionSchema.refine(
+  (keys) => keys.every((key) => transferCategories.includes(key)), unavailableTransferMessage,
+);
 export const pathSchema = z.string().trim().min(1).max(4096);
 export const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const slugSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,159}$/i);

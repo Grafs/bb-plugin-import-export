@@ -4,7 +4,6 @@ Keep a portable backup before moving BB to another computer. Restore a single pl
 
 - BB preferences and skills saved in your BB profile.
 - Plugin files and settings, selected independently for each plugin.
-- Model Context Protocol (MCP) connections, including portable server definitions and settings.
 - Projects, threads, chats, and their attachments.
 
 ## How it works
@@ -13,6 +12,6 @@ Choose the categories you want and export a ZIP archive. Open an archive to prev
 
 ## Requirements
 
-Use the same BB version on both computers for a move. The plugin was tested with BB 0.51.0 on Windows. Copy external project folders and configure connection credentials separately.
+Use the same BB version on both computers for a move. The plugin was tested with BB 0.51.0 on Windows. Copy external project folders separately.
 
 [Installation guide and screenshots](https://github.com/Grafs/bb-plugin-import-export#readme)

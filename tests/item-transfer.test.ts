@@ -3,11 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { parse, stringify } from "smol-toml";
 import { readZip } from "../archive.ts";
-import type { ItemSelection } from "../model.ts";
+import { inspectionSchema, type ItemSelection } from "../model.ts";
 import type { Profile } from "../paths.ts";
+import plugin from "../server.ts";
 import { exportProfile, importProfile, inspectProfile, listTransferItems } from "../transfer.ts";
 
 async function profile(home: string): Promise<Profile> {
@@ -117,5 +119,41 @@ test("reads older backups and preserves unselected items when importing them wit
     assert.equal(await readFile(join(target.data, "skills", "kept", "SKILL.md"), "utf8"), "local skill");
     const current = JSON.parse(await readFile(join(target.data, "config.json"), "utf8"));
     assert.deepEqual(current.sharedSkillRoots.user, ["kept", join(target.home, "source-skills")]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("the plugin pauses MCP transfers and restores skills from mixed backups", { timeout: 5000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-transfer-paused-mcp-"));
+  try {
+    const source = await profile(join(root, "source"));
+    const target = await profile(join(root, "target"));
+    await skill(source, "example", "source skill");
+    const connectionFile = join(source.codex, "config.toml");
+    await writeFile(connectionFile, stringify({ mcp_servers: { sample: { command: resolve(root, "tools", "sample") } } }));
+    const mixed = await exportProfile(source, root, ["skills", "mcp"]);
+    const connectionsOnly = await exportProfile(source, root, ["mcp"]);
+
+    const { bb, harness } = createFakePluginHost({ dataDir: target.data });
+    await plugin(bb);
+    const { callRpc } = harness.behavior;
+    const inspection = inspectionSchema.parse(await callRpc("inspect", { path: mixed.path }));
+    assert.deepEqual(inspection.categories, ["skills"]);
+    assert.deepEqual(inspection.items.skills.map(({ id }) => id), ["skill:example"]);
+    assert.deepEqual(inspection.items.mcp, []);
+    assert.deepEqual(inspection.paths, []);
+    assert.match(inspection.warnings.join(" "), /MCP connection transfer is temporarily unavailable/);
+    await assert.rejects(callRpc("inspect", { path: connectionsOnly.path }), /MCP connection transfer is temporarily unavailable/);
+    await assert.rejects(callRpc("exportStart", { path: join(root, "missing"), selection: ["mcp"] }));
+    await assert.rejects(callRpc("importStart", {
+      path: mixed.path, fingerprint: "0".repeat(64), selection: ["skills", "mcp"], paths: {},
+    }));
+    assert.equal(await callRpc("job"), null);
+
+    const result = await importProfile(target, mixed.path, inspection.fingerprint, inspection.categories, {}, undefined, {
+      skills: ["skill:example"], mcp: ["codex:sample"],
+    });
+    assert.equal(result.restartRequired, true);
+    assert.equal(await readFile(join(target.data, "skills", "example", "SKILL.md"), "utf8"), "source skill");
+    await assert.rejects(readFile(join(target.codex, "config.toml")), { code: "ENOENT" });
   } finally { await rm(root, { recursive: true, force: true }); }
 });

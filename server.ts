@@ -2,7 +2,7 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, selectionSchema, slugSchema, type Job, type TransferMode } from "./model.ts";
+import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, slugSchema, transferCategories, transferSelectionSchema, type Job, type TransferMode } from "./model.ts";
 import { browse } from "./picker.ts";
 import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, listTransferItems, profileFor } from "./transfer.ts";
 
@@ -17,8 +17,8 @@ export const rpcContract = defineRpcContract({
   rememberImport: { input: importPreferencesSchema.nullable(), output: z.null() },
   browse: { input: z.object({ path: pathSchema, kind: target }), output: z.object({ path: z.string(), parent: z.string(), items: z.array(z.object({ path: z.string(), label: z.string(), directory: z.boolean() })) }) },
   inspect: { input: z.object({ path: pathSchema }), output: inspectionSchema },
-  exportStart: { input: z.object({ path: pathSchema, selection: selectionSchema, plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
-  importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: selectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
+  exportStart: { input: z.object({ path: pathSchema, selection: transferSelectionSchema, plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
+  importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: transferSelectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
   job: { input: z.null(), output: jobSchema.nullable() },
 });
 
@@ -50,7 +50,7 @@ export default async function plugin(bb: BbPluginApi) {
         bb.storage.kv.get("exportPreferences"),
         bb.storage.kv.get("importPreferences"),
         listPlugins(profile),
-        listTransferItems(profile),
+        listTransferItems(profile, transferCategories),
       ]);
       return {
         folder: folder ?? defaultFolder, defaultFolder, plugins, items,
@@ -75,7 +75,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     browse: ({ path, kind }) => browse(path, kind),
     inspect: async ({ path }) => {
-      try { return await inspectProfile(profile, path); }
+      try { return await inspectProfile(profile, path, transferCategories); }
       catch (error) { throw new Error(message(error, "The archive could not be read.")); }
     },
     exportStart: ({ path, selection, plugins, items }) => start("export", async () => {

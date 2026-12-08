@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { definePluginApp, experimental_Icon as HostIcon, useRpc } from "@get-bb/plugin-sdk/app";
-import { categories, isItemCategory, labels, pluginCategories, releasePluginId, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
+import { isItemCategory, labels, pluginCategories, releasePluginId, transferCategories, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
 import type { rpcContract } from "./server.ts";
 import { mountOtherSection } from "./settings-navigation.ts";
 import "./app.css";
@@ -386,7 +386,7 @@ function ImportExport() {
   const [loadingPreferences, setLoadingPreferences] = useState(true);
   const [exportPlugins, setExportPlugins] = useState<PluginOption[]>([]);
   const [exportItems, setExportItems] = useState<ItemOptions>(emptyItems);
-  const [exportChoices, setExportChoices] = useState<ChoicesState>(() => ({ selection: categories, plugins: defaultPlugins([]), items: defaultItems(emptyItems) }));
+  const [exportChoices, setExportChoices] = useState<ChoicesState>(() => ({ selection: transferCategories, plugins: defaultPlugins([]), items: defaultItems(emptyItems) }));
   const savedImport = useRef<ImportPreferences | null>(null);
   const [filename, setFilename] = useState("");
   const [review, setReview] = useState<ArchiveReview>();
@@ -409,7 +409,7 @@ function ImportExport() {
       const plugins = defaultPlugins(data.plugins);
       const saved = data.exportPreferences;
       setExportChoices({
-        selection: saved?.selection ?? categories,
+        selection: saved?.selection.filter((category) => transferCategories.includes(category)) ?? transferCategories,
         plugins: saved ? withoutPlugins(plugins, saved.excludedPlugins) : plugins,
         items: withoutItems(defaultItems(data.items), saved?.excludedItems),
       });
@@ -436,7 +436,10 @@ function ImportExport() {
         if (!live) return;
         const previous = savedImport.current;
         if (previous?.path === path && previous.fingerprint === inspection.fingerprint) {
-          setReview({ inspection, draft: { ...previous, items: previous.items ?? defaultItems(inspection.items) } });
+          setReview({ inspection, draft: {
+            ...previous, selection: previous.selection.filter((category) => inspection.categories.includes(category)),
+            items: previous.items ?? defaultItems(inspection.items),
+          } });
         } else {
           const draft = { path, fingerprint: inspection.fingerprint, selection: inspection.categories,
             plugins: defaultPlugins(inspection.plugins), items: defaultItems(inspection.items), paths: {} };
@@ -565,7 +568,7 @@ function ImportExport() {
             </button>
           </div>
         </div>
-        <Choices options={categories} selected={exportChoices.selection} change={(selection) => changeExport({ ...exportChoices, selection })}
+        <Choices options={transferCategories} selected={exportChoices.selection} change={(selection) => changeExport({ ...exportChoices, selection })}
           plugins={exportPlugins} pluginSelection={exportChoices.plugins} changePlugins={(plugins) => changeExport({ ...exportChoices, plugins })}
           items={exportItems} itemSelection={exportChoices.items} changeItems={(items) => changeExport({ ...exportChoices, items })} />
       </fieldset>

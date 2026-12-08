@@ -8,7 +8,7 @@ import { readZip, writeZip, type Archive } from "./archive.ts";
 import { configItems, exportConfig, filterConfigItems, prepareConfig, readOptional, readTransferConfig } from "./config.ts";
 import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
-import { categories, isItemCategory, pluginOriginSchema, slugSchema, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
+import { categories, isItemCategory, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
 import { exportSessions, importSessions, nativeSchema } from "./sessions.ts";
 
@@ -89,8 +89,11 @@ function itemsWithSkills(configs: Map<Category, unknown>, skills: ItemOptions["s
   return { ...items, skills: sortOptions([...items.skills, ...skills]) };
 }
 
-export async function listTransferItems(profile: Profile) {
-  const [configs, skills] = await Promise.all([readTransferConfig(profile, ["skills", "mcp"]), installedSkills(profile)]);
+export async function listTransferItems(profile: Profile, available: Category[] = categories) {
+  const [configs, skills] = await Promise.all([
+    readTransferConfig(profile, available.filter(isItemCategory)),
+    available.includes("skills") ? installedSkills(profile) : [],
+  ]);
   return itemsWithSkills(configs, skills);
 }
 
@@ -348,17 +351,21 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
   })));
 }
 
-export async function inspectProfile(profile: Profile, path: string): Promise<Inspection> {
+export async function inspectProfile(profile: Profile, path: string, available: Category[] = categories): Promise<Inspection> {
   return readZip(absolute(path), async (archive) => {
     const { manifest, fingerprint } = archive;
     compatible(profile, manifest);
+    const selection = manifest.categories.filter((category) => available.includes(category));
+    if (!selection.length) throw new Error(unavailableTransferMessage);
     const warnings = [...manifest.warnings];
+    if (selection.length !== manifest.categories.length) warnings.push(unavailableTransferMessage);
     if (manifest.categories.includes("plugins") && (manifest.platform !== process.platform || manifest.arch !== process.arch)) {
       warnings.push("The backup is from a different platform. Plugins with native dependencies may need to be rebuilt on this computer.");
     }
-    const [plugins, items] = await Promise.all([archivePlugins(profile, archive), archiveItems(archive, manifest.categories)]);
-    return { fingerprint, categories: manifest.categories, createdAt: manifest.createdAt, warnings, plugins, items,
-      paths: manifest.mappings.map((entry) => ({ id: entry.id, category: entry.category, label: entry.label, path: defaultPath(profile, entry) })) };
+    const [plugins, items] = await Promise.all([archivePlugins(profile, archive), archiveItems(archive, selection)]);
+    return { fingerprint, categories: selection, createdAt: manifest.createdAt, warnings, plugins, items,
+      paths: manifest.mappings.filter(({ category }) => selection.includes(category))
+        .map((entry) => ({ id: entry.id, category: entry.category, label: entry.label, path: defaultPath(profile, entry) })) };
   });
 }
 
