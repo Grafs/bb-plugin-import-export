@@ -356,7 +356,7 @@ export async function inspectProfile(profile: Profile, path: string, available: 
     const { manifest, fingerprint } = archive;
     compatible(profile, manifest);
     const selection = manifest.categories.filter((category) => available.includes(category));
-    if (!selection.length) throw new Error(unavailableTransferMessage);
+    if (!selection.length) throw new Error("This backup contains no sections available in this version.");
     const warnings = [...manifest.warnings];
     if (selection.length !== manifest.categories.length) warnings.push(unavailableTransferMessage);
     if (manifest.categories.includes("plugins") && (manifest.platform !== process.platform || manifest.arch !== process.arch)) {

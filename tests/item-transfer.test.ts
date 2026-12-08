@@ -141,8 +141,8 @@ test("the plugin pauses MCP transfers and restores skills from mixed backups", {
     assert.deepEqual(inspection.items.skills.map(({ id }) => id), ["skill:example"]);
     assert.deepEqual(inspection.items.mcp, []);
     assert.deepEqual(inspection.paths, []);
-    assert.match(inspection.warnings.join(" "), /MCP connection transfer is temporarily unavailable/);
-    await assert.rejects(callRpc("inspect", { path: connectionsOnly.path }), /MCP connection transfer is temporarily unavailable/);
+    assert.match(inspection.warnings.join(" "), /Some sections are unavailable in this version/);
+    await assert.rejects(callRpc("inspect", { path: connectionsOnly.path }), /This backup contains no sections available in this version/);
     await assert.rejects(callRpc("exportStart", { path: join(root, "missing"), selection: ["mcp"] }));
     await assert.rejects(callRpc("importStart", {
       path: mixed.path, fingerprint: "0".repeat(64), selection: ["skills", "mcp"], paths: {},

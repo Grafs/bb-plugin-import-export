@@ -16,7 +16,7 @@ export const categorySchema = z.enum(categories);
 export type Category = z.infer<typeof categorySchema>;
 // Re-enable MCP transfer once it uses BB's own connection store.
 export const transferCategories: Category[] = categories.filter((category) => category !== "mcp");
-export const unavailableTransferMessage = "MCP connection transfer is temporarily unavailable.";
+export const unavailableTransferMessage = "Some sections are unavailable in this version.";
 export const selectionSchema = z.array(categorySchema).min(1).max(categories.length)
   .refine((keys) => new Set(keys).size === keys.length, "Choose each category only once.");
 export const transferSelectionSchema = selectionSchema.refine(
