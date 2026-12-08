@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-import-export-release",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "keywords": ["backup", "restore", "migration", "import-export"],
   "engines": {
