@@ -13,7 +13,8 @@ Import/Export creates a ZIP backup of selected BB data. Keep a copy before movin
 - **BB settings** · Back up portable app preferences and configuration.
 - **Plugins** · Choose files and settings independently for each plugin. Search by name, filter by origin, or select an entire column for the plugins shown.
 - **BB skills** · Choose individual skills saved in your BB profile. Plugin-provided skills travel with their plugins.
-- **Projects, threads, and chats** · Choose individual projects. Each selected project includes all its threads, chat messages, and attachments. Copy project folders separately and point BB to their new locations.
+- **Projects, threads, and chats** · Choose individual projects. Each selected project includes all its threads, chat messages, attachments, and its assigned project icon (catalog or uploaded image). Project icons travel with the project even when plugin settings are excluded. Copy project folders separately and point BB to their new locations.
+- **Standalone chats** · Turn on **Standalone chats** at the bottom of the export list to include conversations from the sidebar’s **Chats** section. It works even with all project selections turned off. On import, select **Standalone chats** in the archived project list.
 - **Restore preview** · See which sections, plugins, skills, and projects are in the archive before you import. Review the destination paths when the archive includes them.
 - **Saved choices** · Reopen the plugin with your export selections and folder. The plugin also remembers your choices for the last reviewed archive.
 
@@ -21,13 +22,13 @@ Import/Export creates a ZIP backup of selected BB data. Keep a copy before movin
 
 Choose a destination folder, then turn on the categories you want in the backup. Under **Plugins**, select **Files**, **Settings**, or both for each plugin. Under **BB skills** and **Projects, threads, and chats**, search by name and check individual rows. The checkbox in the column header selects or clears just the rows shown. Click **Export backup**. The ring turns while the archive is being written.
 
-![Export form showing the available sections, per-plugin Files and Settings, individual skills, and two of four projects selected](screenshots/export-full.png)
+![Export form with two of three projects selected and Standalone chats enabled](screenshots/export-full.png)
 
 ## Import a backup
 
 Open a backup archive and review its contents. Under **Projects, threads, and chats**, choose which projects to restore from the archive. Their chat histories, attachments, and available provider sessions are restored together. Expand **Destination paths** if you need to point BB to a new folder, and click **Import backup**. Restart BB when prompted.
 
-![Import form showing one of the two archived projects selected for restore](screenshots/import-full.png)
+![Import form with two projects and Standalone chats selected for restore](screenshots/import-full.png)
 
 Use a compatible BB version on the destination. Backups made with individual skill selection require an Import/Export version that supports that selection. Use Import/Export 0.1.8 or later to pick individual projects, including from older backups. Restoring selected projects and skills preserves the others on the destination. Use archives you trust and store them privately.
 

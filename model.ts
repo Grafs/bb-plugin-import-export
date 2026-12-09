@@ -2,6 +2,10 @@ import { z } from "zod";
 
 export const releasePluginId = "import-export-release";
 
+// BB stores the sidebar's standalone Chats under its built-in personal project.
+export const standaloneProjectId = "proj_personal";
+export const standaloneChatsLabel = "Standalone chats";
+
 export const labels = {
   settings: "BB settings",
   plugins: "Installed plugin files",
@@ -52,7 +56,17 @@ export const itemOptionsSchema = z.object({
 export type ItemOptions = z.infer<typeof itemOptionsSchema>;
 export const isItemCategory = (category: Category): category is ItemCategory => category === "skills" || category === "mcp" || category === "projects";
 const savedCategoriesSchema = z.array(categorySchema).max(categories.length);
+export function exportHistorySelection(selection: Category[], projectIds: string[], standaloneChats: boolean) {
+  const projects = selection.includes("projects") ? projectIds.filter((id) => id !== standaloneProjectId) : [];
+  if (standaloneChats) projects.push(standaloneProjectId);
+  return {
+    selection: standaloneChats && !selection.includes("projects") ? [...selection, "projects" as const] : selection,
+    projects,
+  };
+}
+
 export const exportPreferencesSchema = z.object({
+  standaloneChats: z.boolean().optional(),
   selection: savedCategoriesSchema,
   excludedPlugins: pluginSelectionSchema,
   excludedItems: itemSelectionSchema.optional(),

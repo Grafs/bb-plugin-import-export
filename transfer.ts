@@ -9,7 +9,7 @@ import { readZip, writeZip, type Archive } from "./archive.ts";
 import { configItems, exportConfig, filterConfigItems, prepareConfig, readOptional, readTransferConfig } from "./config.ts";
 import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
-import { categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
+import { standaloneProjectId, standaloneChatsLabel, categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
 import { exportSessions, importSessions, nativeSchema, selectSessions } from "./sessions.ts";
 
@@ -133,7 +133,7 @@ async function archiveItems(archive: Archive, selection: Category[], projectRows
       const { tables } = payload.parse(await archive.json("projects/data.json"));
       items.projects = archivedProjectOptions(tables);
     }
-    sortOptions(items.projects);
+    items.projects = sortOptions(items.projects.map((item) => item.id === standaloneProjectId ? { ...item, name: standaloneChatsLabel } : item));
   }
   return items;
 }

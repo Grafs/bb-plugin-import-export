@@ -7,7 +7,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { parse, stringify } from "smol-toml";
 import { readZip, writeZip } from "../archive.ts";
-import { inspectionSchema, type ItemSelection } from "../model.ts";
+import { exportHistorySelection, standaloneProjectId, inspectionSchema, type ItemSelection } from "../model.ts";
 import type { Profile } from "../paths.ts";
 import plugin from "../server.ts";
 import { exportProfile, importProfile, inspectProfile, listTransferItems } from "../transfer.ts";
@@ -159,7 +159,7 @@ test("the plugin pauses MCP transfers and restores skills from mixed backups", {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-async function seedProjects(target: Profile, marker: string) {
+async function seedProjects(target: Profile, marker: string, projects = ["alpha", "beta", "gamma"]) {
   const db = new Database(join(target.data, "bb.db"));
   try {
     db.exec(`
@@ -177,7 +177,7 @@ async function seedProjects(target: Profile, marker: string) {
       CREATE TABLE project_attachment_threads (attachment_id TEXT, thread_id TEXT, PRIMARY KEY(attachment_id, thread_id));
       CREATE TABLE retained_event_outputs (event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, value TEXT);
     `);
-    for (const [index, id] of ["alpha", "beta", "gamma"].entries()) {
+    for (const [index, id] of projects.entries()) {
       const dir = join(target.home, "workspaces", id);
       await mkdir(dir, { recursive: true });
       db.prepare("INSERT INTO projects VALUES (?, ?)").run(id, id.toUpperCase());
@@ -282,5 +282,57 @@ test("transfers selected projects with every chat, message, attachment and provi
         /belongs to an unselected project/);
       assert.equal(moved.prepare("SELECT data FROM events WHERE thread_id='alpha-one'").pluck().get(), "moved locally");
     } finally { moved.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("exports standalone Chats independently and restores project icons without plugin settings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-transfer-standalone-"));
+  try {
+    const source = await profile(join(root, "source"));
+    const target = await profile(join(root, "target"));
+    const projects = ["alpha", "beta", "gamma", standaloneProjectId];
+    await seedProjects(source, "incoming", projects);
+    await seedProjects(target, "original", projects);
+
+    const image = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>').toString("base64");
+    const icons = [{ icon: { kind: "catalog", name: "FolderHeart" }, color: "#119955" },
+      { icon: { kind: "image", url: "data:image/svg+xml;base64," + image }, color: null }];
+    const from = new Database(join(source.data, "bb.db"));
+    try {
+      for (const [i, id] of ["alpha", "beta"].entries()) {
+        from.prepare("UPDATE plugin_kv SET value=? WHERE key=?").run(JSON.stringify(icons[i]), "project-appearance:" + id);
+      }
+    } finally { from.close(); }
+
+    for (const scenario of [
+      { projectsOn: true, chats: false, expected: ["alpha", "beta"] },
+      { projectsOn: false, chats: true, expected: [standaloneProjectId] },
+      { projectsOn: true, chats: true, expected: ["alpha", "beta", standaloneProjectId] },
+    ]) {
+      const history = exportHistorySelection(scenario.projectsOn ? ["projects"] : [], ["alpha", "beta"], scenario.chats);
+      const backup = await exportProfile(source, root, history.selection, undefined, { projects: history.projects, skills: [], mcp: [] });
+      await readZip(backup.path, async (archive) => {
+        const { tables } = await archive.json("projects/data.json") as { tables: { projects: { id: string }[]; threads: { project_id: string }[]; events: { thread_id: string }[] } };
+        assert.deepEqual(tables.projects.map((p) => p.id).sort(), scenario.expected);
+        assert.deepEqual(tables.threads.map((t) => t.project_id).sort(), scenario.expected.flatMap((id) => [id, id]));
+        assert.deepEqual(tables.events.map((event) => event.thread_id).sort(), scenario.expected.flatMap((id) => [id + "-one", id + "-two"]));
+        const appearances = await archive.json("projects/appearances.json") as { projectId: string; appearance: unknown }[];
+        assert.deepEqual(appearances.map((entry) => entry.projectId).sort(), scenario.expected);
+        if (scenario.projectsOn) assert.deepEqual(appearances.filter((entry) => entry.projectId !== standaloneProjectId).map((entry) => entry.appearance), icons);
+      });
+      const inspection = await inspectProfile(target, backup.path);
+      assert.equal(inspection.items.projects.find((p) => p.id === standaloneProjectId)?.name, scenario.chats ? "Standalone chats" : undefined);
+      if (scenario.projectsOn && scenario.chats) {
+        await importProfile(target, backup.path, inspection.fingerprint, ["projects"], {}, undefined, { skills: [], mcp: [], projects: history.projects });
+        const db = new Database(join(target.data, "bb.db"));
+        try {
+          const icon = db.prepare("SELECT value FROM plugin_kv WHERE key=?").pluck();
+          assert.deepEqual(["alpha", "beta"].map((id) => JSON.parse(icon.get("project-appearance:" + id) as string)), icons);
+          assert.deepEqual(JSON.parse(icon.get("project-appearance:gamma") as string), { icon: null, color: "#222222" });
+          assert.deepEqual(db.prepare("SELECT data FROM events WHERE thread_id IN (?, ?)").pluck()
+            .all(standaloneProjectId + "-one", standaloneProjectId + "-two"), ["incoming", "incoming"]);
+        } finally { db.close(); }
+      }
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

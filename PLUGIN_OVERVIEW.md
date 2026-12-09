@@ -4,7 +4,8 @@ Keep a portable backup before moving BB to another computer. Restore a single pl
 
 - BB preferences and skills saved in your BB profile.
 - Plugin files and settings, selected independently for each plugin.
-- Individual projects with all their threads, chat messages, attachments, and available provider sessions.
+- Individual projects with their icons, threads, chat messages, attachments, and available provider sessions.
+- Standalone conversations from the sidebar’s Chats section, independently of project selection.
 
 ## How it works
 

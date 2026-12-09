@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { definePluginApp, experimental_Icon as HostIcon, useRpc } from "@get-bb/plugin-sdk/app";
-import { isItemCategory, labels, pluginCategories, releasePluginId, transferCategories, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
+import { exportHistorySelection, standaloneChatsLabel, standaloneProjectId, isItemCategory, labels, pluginCategories, releasePluginId, transferCategories, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
 import type { rpcContract } from "./server.ts";
 import { mountOtherSection } from "./settings-navigation.ts";
 import "./app.css";
@@ -87,7 +87,11 @@ function summarize({ selection, plugins, items }: ChoicesState) {
   if (count) parts.push(plural(count, "plugin"));
   if (selection.includes("skills") && items.skills.length) parts.push(plural(items.skills.length, "skill item"));
   if (selection.includes("mcp") && items.mcp.length) parts.push(plural(items.mcp.length, "MCP connection"));
-  if (selection.includes("projects") && items.projects.length) parts.push(plural(items.projects.length, "project"));
+  if (selection.includes("projects")) {
+    const count = items.projects.filter((id) => id !== standaloneProjectId).length;
+    if (count) parts.push(plural(count, "project"));
+    if (items.projects.includes(standaloneProjectId)) parts.push("standalone chats");
+  }
   return parts;
 }
 
@@ -238,10 +242,11 @@ function ItemTable({ category, options, selected, change }: {
   </div>;
 }
 
-function Choices({ options, selected, change, plugins, pluginSelection, changePlugins, items, itemSelection, changeItems }: {
+function Choices({ options, selected, change, plugins, pluginSelection, changePlugins, items, itemSelection, changeItems, standalone }: {
   options: Category[];
   selected: Category[];
-  change: (value: Category[]) => void;
+  change: (value: Category[], all?: boolean) => void;
+  standalone?: { checked: boolean; change: (on: boolean) => void };
   plugins: PluginOption[];
   pluginSelection: PluginSelection;
   changePlugins: (value: PluginSelection) => void;
@@ -256,7 +261,7 @@ function Choices({ options, selected, change, plugins, pluginSelection, changePl
   const pluginCount = new Set([...pluginSelection.files, ...pluginSelection.settings].filter((id) => ids.has(id))).size;
   const regular = options.filter((key) => !isPluginCategory(key)) as (keyof typeof categoryInfo)[];
   const toggle = (key: Category, on: boolean) => change(on ? [...selected, key] : selected.filter((item) => item !== key));
-  const allOn = regular.every((key) => selected.includes(key)) && (!pluginCategoriesInForm.length || showPlugins);
+  const allOn = regular.every((key) => selected.includes(key)) && (!pluginCategoriesInForm.length || showPlugins) && (!standalone || standalone.checked);
 
   const pluginRow = pluginCategoriesInForm.length > 0 && <Row key="plugins" icon="Puzzle" title="Plugins"
     hint={showPlugins ? `${pluginCount} of ${plugins.length} selected · files and settings` : "Plugin files, settings, and stored data."}
@@ -268,7 +273,7 @@ function Choices({ options, selected, change, plugins, pluginSelection, changePl
   return <fieldset className="bie-choices" aria-label="Include">
     <div className="bie-label-row">
       <span className="bie-label" aria-hidden="true">Include</span>
-      <button type="button" className="bie-link" onClick={() => change(allOn ? [] : [...options])}>{allOn ? "Clear all" : "Select all"}</button>
+      <button type="button" className="bie-link" onClick={() => change(allOn ? [] : [...options], !allOn)}>{allOn ? "Clear all" : "Select all"}</button>
     </div>
     <div className="bie-rows">
       {regular.map((key, index) => {
@@ -286,6 +291,9 @@ function Choices({ options, selected, change, plugins, pluginSelection, changePl
         ];
       })}
       {!regular.length && pluginRow}
+      {standalone && <Row icon="MessagesSquare" title={standaloneChatsLabel} hint="Conversations in the Chats section outside your projects.">
+        <Switch label={standaloneChatsLabel} checked={standalone.checked} onChange={standalone.change} />
+      </Row>}
     </div>
   </fieldset>;
 }
@@ -395,6 +403,8 @@ function ImportExport() {
   const [loadingPreferences, setLoadingPreferences] = useState(true);
   const [exportPlugins, setExportPlugins] = useState<PluginOption[]>([]);
   const [exportItems, setExportItems] = useState<ItemOptions>(emptyItems);
+  const [hasStandalone, setHasStandalone] = useState(false);
+  const [standaloneChats, setStandaloneChats] = useState(false);
   const [exportChoices, setExportChoices] = useState<ChoicesState>(() => ({ selection: transferCategories, plugins: defaultPlugins([]), items: defaultItems(emptyItems) }));
   const savedImport = useRef<ImportPreferences | null>(null);
   const [filename, setFilename] = useState("");
@@ -414,13 +424,17 @@ function ImportExport() {
       if (!active) return;
       setDefaultFolder(data.defaultFolder);
       setExportPlugins(data.plugins);
-      setExportItems(data.items);
+      const items = { ...data.items, projects: data.items.projects.filter(({ id }) => id !== standaloneProjectId) };
+      const hasStandalone = data.items.projects.some(({ id }) => id === standaloneProjectId);
+      setHasStandalone(hasStandalone);
+      setStandaloneChats(hasStandalone && data.exportPreferences?.standaloneChats === true);
+      setExportItems(items);
       const plugins = defaultPlugins(data.plugins);
       const saved = data.exportPreferences;
       setExportChoices({
         selection: saved?.selection.filter((category) => transferCategories.includes(category)) ?? transferCategories,
         plugins: saved ? withoutPlugins(plugins, saved.excludedPlugins) : plugins,
-        items: withoutItems(defaultItems(data.items), saved?.excludedItems),
+        items: withoutItems(defaultItems(items), saved?.excludedItems),
       });
       savedImport.current = data.importPreferences;
       setFilename(data.importPreferences?.path ?? "");
@@ -488,11 +502,12 @@ function ImportExport() {
     void request.then(() => setSaveError(""), () => setSaveError("Could not save the transfer preferences."));
   }
 
-  function changeExport(choices: ChoicesState) {
+  function changeExport(choices: ChoicesState, includeChats = standaloneChats) {
+    setStandaloneChats(includeChats);
     setExportChoices(choices);
     const excludedPlugins = withoutPlugins(defaultPlugins(exportPlugins), choices.plugins);
     const excludedItems = withoutItems(defaultItems(exportItems), choices.items);
-    savePreference(() => rpc.call("rememberExport", { selection: choices.selection, excludedPlugins, excludedItems }));
+    savePreference(() => rpc.call("rememberExport", { selection: choices.selection, excludedPlugins, excludedItems, standaloneChats: includeChats }));
   }
 
   function rememberImport(draft: ImportPreferences | null) {
@@ -525,13 +540,16 @@ function ImportExport() {
     else if (path !== filename) { changeFilename(path); }
   }
 
+  const history = exportHistorySelection(exportChoices.selection, exportChoices.items.projects, hasStandalone && standaloneChats);
+  const exportRequest = { selection: history.selection, plugins: exportChoices.plugins, items: { ...exportChoices.items, projects: history.projects } };
+
   async function submit(event: FormEvent, mode: TransferMode) {
     event.preventDefault();
     if (busy || loadingPreferences || (mode === "import" && (!review || reviewing))) return;
     setError("");
     setJob({ state: "running", mode });
     try {
-      if (mode === "export") await rpc.call("exportStart", { path: folder || defaultFolder, ...exportChoices });
+      if (mode === "export") await rpc.call("exportStart", { path: folder || defaultFolder, ...exportRequest });
       else if (review) await rpc.call("importStart", { ...review.draft, paths: Object.fromEntries(
         mappings.filter(({ id }) => Object.hasOwn(review.draft.paths, id)).map(({ id }) => [id, review.draft.paths[id]]),
       ) });
@@ -540,7 +558,7 @@ function ImportExport() {
     }
   }
 
-  const exportSummary = summarize(exportChoices);
+  const exportSummary = summarize(exportRequest);
   const importSummary = review ? summarize(review.draft) : [];
   const canExport = !!exportSummary.length && !!defaultFolder;
   const canImport = !!review && !reviewing && !!importSummary.length;
@@ -577,7 +595,8 @@ function ImportExport() {
             </button>
           </div>
         </div>
-        <Choices options={transferCategories} selected={exportChoices.selection} change={(selection) => changeExport({ ...exportChoices, selection })}
+        <Choices options={transferCategories} selected={exportChoices.selection} change={(selection, all) => changeExport({ ...exportChoices, selection }, all ?? standaloneChats)}
+          standalone={hasStandalone ? { checked: standaloneChats, change: (on) => changeExport(exportChoices, on) } : undefined}
           plugins={exportPlugins} pluginSelection={exportChoices.plugins} changePlugins={(plugins) => changeExport({ ...exportChoices, plugins })}
           items={exportItems} itemSelection={exportChoices.items} changeItems={(items) => changeExport({ ...exportChoices, items })} />
       </fieldset>
