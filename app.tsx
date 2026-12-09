@@ -489,8 +489,8 @@ function ImportExport() {
       try {
         const result = await rpc.call("job", null);
         if (!active) return;
+        setJob(result);
         if (result?.state === "running") timer = window.setTimeout(poll, 800);
-        else setJob(result);
       } catch {
         if (active) timer = window.setTimeout(poll, 1600);
       }
