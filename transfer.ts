@@ -1,3 +1,4 @@
+import { archivedProjectOptions, projectOptions, selectProjectTables } from "./projects.ts";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -8,9 +9,9 @@ import { readZip, writeZip, type Archive } from "./archive.ts";
 import { configItems, exportConfig, filterConfigItems, prepareConfig, readOptional, readTransferConfig } from "./config.ts";
 import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
-import { categories, isItemCategory, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
+import { categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
-import { exportSessions, importSessions, nativeSchema } from "./sessions.ts";
+import { exportSessions, importSessions, nativeSchema, selectSessions } from "./sessions.ts";
 
 const payload = z.object({ tables: tablesSchema, config: z.unknown().optional(), native: nativeSchema.optional() }).strict();
 const excludedState = /^(?:dist|imported-source|preserved-source|host-data|bridge-data|runtime|http-token|.*-wal|.*-shm|.*-journal)$/i;
@@ -89,18 +90,28 @@ function itemsWithSkills(configs: Map<Category, unknown>, skills: ItemOptions["s
   return { ...items, skills: sortOptions([...items.skills, ...skills]) };
 }
 
+function localProjects(db: ReturnType<typeof database>) {
+  return sortOptions(projectOptions(db.prepare("SELECT id, name FROM projects").all() as Row[]));
+}
+
 export async function listTransferItems(profile: Profile, available: Category[] = categories) {
   const [configs, skills] = await Promise.all([
     readTransferConfig(profile, available.filter(isItemCategory)),
     available.includes("skills") ? installedSkills(profile) : [],
   ]);
-  return itemsWithSkills(configs, skills);
+  const items = itemsWithSkills(configs, skills);
+  if (available.includes("projects")) {
+    const db = database(dbPath(profile), true);
+    try { items.projects = localProjects(db); } finally { db.close(); }
+  }
+  return items;
 }
 
-async function archiveItems(archive: Archive, selection: Category[]) {
+async function archiveItems(archive: Archive, selection: Category[], projectRows?: Row[]) {
   const configs = new Map<Category, unknown>();
   const skills: ItemOptions["skills"] = [];
   for (const category of selection.filter(isItemCategory)) {
+    if (category === "projects") continue;
     const { config } = payload.parse(await archive.json(`${category}/data.json`));
     if (config !== undefined) configs.set(category, config);
   }
@@ -112,11 +123,25 @@ async function archiveItems(archive: Archive, selection: Category[]) {
       }
     }
   }
-  return itemsWithSkills(configs, skills);
+  const items = itemsWithSkills(configs, skills);
+  if (selection.includes("projects")) {
+    const index = "projects/project-list.json";
+    if (projectRows) items.projects = projectOptions(projectRows);
+    else if ([...archive.filenames].includes(index)) {
+      items.projects = itemOptionsSchema.shape.projects.parse(await archive.json(index));
+    } else {
+      const { tables } = payload.parse(await archive.json("projects/data.json"));
+      items.projects = archivedProjectOptions(tables);
+    }
+    sortOptions(items.projects);
+  }
+  return items;
 }
 
-function selectedItems(options: ItemOptions, requested?: ItemSelection): ItemSelection {
+function selectedItems(options: ItemOptions, requested?: ItemSelection): Required<ItemSelection> {
+  const ids = requested?.projects && new Set(requested.projects);
   return {
+    projects: options.projects.filter(({ id }) => !ids || ids.has(id)).map(({ id }) => id),
     skills: options.skills.filter(({ id }) => !requested || requested.skills.includes(id)).map(({ id }) => id),
     mcp: options.mcp.filter(({ id }) => !requested || requested.mcp.includes(id)).map(({ id }) => id),
   };
@@ -131,7 +156,7 @@ function selectedPlugins(plugins: Omit<PluginOption, "name">[], selection: Categ
   };
 }
 
-function selectedCategories(selection: Category[], plugins: PluginSelection, items?: ItemSelection) {
+function selectedCategories(selection: Category[], plugins: PluginSelection, items?: Required<ItemSelection>) {
   const result = selection.filter((key) =>
     (key !== "plugins" || plugins.files.length > 0) && (key !== "pluginSettings" || plugins.settings.length > 0)
     && (!items || !isItemCategory(key) || items[key].length > 0));
@@ -177,8 +202,7 @@ export async function exportProfile(profile: Profile, folder: string, requested:
   try {
     const configs = await readTransferConfig(profile, requested);
     const skills = itemSelection && requested.includes("skills") ? await installedSkills(profile) : [];
-    const items = itemSelection && selectedItems(itemsWithSkills(configs, skills), itemSelection);
-    const skillIds = new Set(items?.skills);
+    let items: Required<ItemSelection> | undefined;
     const db = database(dbPath(profile), true);
     let data: ReturnType<typeof exportTables>;
     let schema: string;
@@ -193,12 +217,18 @@ export async function exportProfile(profile: Profile, folder: string, requested:
         for (const [id, directory] of roots) paths.plugin(directory, id);
         const inventory = availablePlugins(db);
         const plugins = selectedPlugins(inventory.plugins, requested, pluginSelection);
+        if (itemSelection) {
+          const options = itemsWithSkills(configs, skills);
+          if (requested.includes("projects")) options.projects = localProjects(db);
+          items = selectedItems(options, itemSelection);
+        }
         const selection = selectedCategories(requested, plugins, items);
         const tableSelection = items ? selection.filter((category) => category !== "mcp") : selection;
-        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, tableSelection, paths, plugins),
-          projectAppearances: selection.includes("projects") ? exportProjectAppearances(db) : [] };
+        return { schema: schemaVersion(db), roots, inventory, plugins, selection, data: exportTables(db, tableSelection, paths, plugins, requested.includes("projects") ? items?.projects : undefined),
+          projectAppearances: selection.includes("projects") ? exportProjectAppearances(db, items?.projects) : [] };
       })());
     } finally { db.close(); }
+    const skillIds = new Set(items?.skills);
     const config = exportConfig(filterConfigItems(configs, items), paths, selection);
     const archivedFiles = new Set(plugins.files);
     const archivedSettings = new Set(plugins.settings);
@@ -248,13 +278,14 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           break;
         }
         case "projects":
+          await writeFile(join(stage, "project-list.json"), JSON.stringify(archivedProjectOptions(tables)), { mode: 0o600 });
           if (projectAppearances.length) {
             await writeFile(join(stage, projectAppearancesFile), JSON.stringify(projectAppearances), { mode: 0o600 });
           }
           for (const [root, items] of [["attachments", tables.projects], ["thread-storage", tables.threads]] as const) {
             for (const { id } of items) {
               const key = slugSchema.parse(id);
-              await expectedCopy(join(profile.data, root, key), join(stage, root, key), { skip: excludePrivateFiles, skipped });
+              await expectedCopy(join(profile.data, root, key), join(stage, root, key), { skip: excludePrivateFiles });
             }
           }
           native = await exportSessions(profile, stage, tables, warn);
@@ -386,7 +417,9 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
     if (!requested.every((category) => archive.manifest.categories.includes(category))) throw new Error("The archive does not include every selected category.");
     compatible(profile, archive.manifest);
     const plugins = selectedPlugins(await archivePlugins(profile, archive), requested, pluginSelection);
-    const items = itemSelection || archive.manifest.version === 3 ? selectedItems(await archiveItems(archive, requested), itemSelection) : undefined;
+    const projectData = requested.includes("projects") ? payload.parse(await archive.json("projects/data.json")) : undefined;
+    const items = itemSelection || archive.manifest.version === 3
+      ? selectedItems(await archiveItems(archive, requested, projectData?.tables.projects), itemSelection) : undefined;
     const selection = selectedCategories(requested, plugins, items);
     const skillIds = new Set(items?.skills);
     const files = new Set(plugins.files);
@@ -396,8 +429,23 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
     const warnings: string[] = [];
     const db = database(dbPath(profile));
     try {
+      if (projectData && items) {
+        projectData.tables = selectProjectTables(projectData.tables, items.projects);
+        projectData.native = selectSessions(projectData.native ?? [], projectData.tables);
+      }
+      const projectIds = new Set(projectData?.tables.projects.map((row) => row.id));
+      const threadIds = new Set(projectData?.tables.threads.map((row) => row.id));
+      const sessions = new Set(projectData?.native?.map(({ kind, file }) => `projects/native/${kind}/${file}`));
+      const childFolders = new Set(projectData?.native?.filter(({ kind }) => kind === "claude")
+        .map(({ file }) => `projects/native/claude/${file.slice(0, -6)}`));
       await archive.extract(stage, selection, (filename) => {
         const [category, part, id] = filename.split("/");
+        if (category === "projects") {
+          if (part === "attachments") return projectIds.has(id);
+          if (part === "thread-storage") return threadIds.has(id);
+          if (part === "native") return sessions.has(filename) || childFolders.has(filename.split("/").slice(0, 5).join("/"));
+          return part === projectAppearancesFile;
+        }
         if (category === "plugins" && part === "sources") return files.has(id);
         if (category === "pluginSettings" && part === "state") return settings.has(id);
         if (items && category === "skills" && part === "skills") return skillIds.has(skillOption(id).id);
@@ -409,13 +457,14 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       let projectAppearances: ProjectAppearances = [];
       for (const category of categories) {
         if (!selection.includes(category)) continue;
-        const content = payload.parse(JSON.parse(await readFile(join(stage, category, "data.json"), "utf8")));
+        const content = category === "projects" ? projectData! : payload.parse(JSON.parse(await readFile(join(stage, category, "data.json"), "utf8")));
         if (!items || category !== "mcp") data.set(category, content.tables);
         if (content.config !== undefined) configs.set(category, content.config);
         if (category === "projects") {
           native = content.native ?? [];
           const appearances = await readOptional(join(stage, "projects", projectAppearancesFile));
-          if (appearances !== undefined) projectAppearances = projectAppearancesSchema.parse(JSON.parse(appearances));
+          if (appearances !== undefined) projectAppearances = projectAppearancesSchema.parse(JSON.parse(appearances))
+            .filter(({ projectId }) => !items || projectIds.has(projectId));
         }
       }
       const pluginIds = new Set<string>();
@@ -477,7 +526,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
 
       // Validate row constraints before applying any staged changes. Recheck them under the commit lock.
       const apply = () => {
-        applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins);
+        applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins, requested.includes("projects") ? items?.projects : undefined);
         if (projectAppearances.length) applyProjectAppearances(db, data.get("projects")!.projects, projectAppearances);
       };
       db.exec("BEGIN IMMEDIATE");

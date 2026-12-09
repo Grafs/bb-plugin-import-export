@@ -4,11 +4,11 @@ Keep a portable backup before moving BB to another computer. Restore a single pl
 
 - BB preferences and skills saved in your BB profile.
 - Plugin files and settings, selected independently for each plugin.
-- Projects, threads, chats, and their attachments.
+- Individual projects with all their threads, chat messages, attachments, and available provider sessions.
 
 ## How it works
 
-Choose the categories you want and export a ZIP archive. Open an archive to preview the contents, select what to restore, and adjust destination paths if your project folders moved. The plugin remembers your choices between visits. Import can replace data in the selected sections.
+Choose the categories you want and export a ZIP archive. Filter projects by name or select all projects shown. You can narrow the selection again when importing. Open an archive to preview the contents, select what to restore, and adjust destination paths if your project folders moved. The plugin remembers your choices between visits. Import can replace data in the selected sections.
 
 ## Requirements
 

@@ -7,7 +7,7 @@ import "./app.css";
 
 type Picker = "folder" | "archive";
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
-type ChoicesState = Pick<ImportPreferences, "selection" | "plugins"> & { items: ItemSelection };
+type ChoicesState = Pick<ImportPreferences, "selection" | "plugins"> & { items: Required<ItemSelection> };
 type ImportDraft = ImportPreferences & ChoicesState;
 type ArchiveReview = { inspection: Inspection; draft: ImportDraft };
 type Origin = "all" | "bundled" | "custom";
@@ -36,12 +36,14 @@ const withoutPlugins = (options: PluginSelection, excluded: PluginSelection): Pl
   files: options.files.filter((id) => !excluded.files.includes(id)),
   settings: options.settings.filter((id) => !excluded.settings.includes(id)),
 });
-const emptyItems: ItemOptions = { skills: [], mcp: [] };
-const defaultItems = (items: ItemOptions): ItemSelection => ({
+const emptyItems: ItemOptions = { skills: [], mcp: [], projects: [] };
+const defaultItems = (items: ItemOptions): Required<ItemSelection> => ({
+  projects: items.projects.map(({ id }) => id),
   skills: items.skills.map(({ id }) => id),
   mcp: items.mcp.map(({ id }) => id),
 });
-const withoutItems = (items: ItemSelection, excluded?: ItemSelection): ItemSelection => ({
+const withoutItems = (items: Required<ItemSelection>, excluded?: ItemSelection): Required<ItemSelection> => ({
+  projects: items.projects.filter((id) => !excluded?.projects?.includes(id)),
   skills: items.skills.filter((id) => !excluded?.skills.includes(id)),
   mcp: items.mcp.filter((id) => !excluded?.mcp.includes(id)),
 });
@@ -85,7 +87,7 @@ function summarize({ selection, plugins, items }: ChoicesState) {
   if (count) parts.push(plural(count, "plugin"));
   if (selection.includes("skills") && items.skills.length) parts.push(plural(items.skills.length, "skill item"));
   if (selection.includes("mcp") && items.mcp.length) parts.push(plural(items.mcp.length, "MCP connection"));
-  if (selection.includes("projects")) parts.push("chat history");
+  if (selection.includes("projects") && items.projects.length) parts.push(plural(items.projects.length, "project"));
   return parts;
 }
 
@@ -183,6 +185,7 @@ function PluginTable({ options, plugins, selection, change }: {
 }
 
 const itemLabels = {
+  projects: { singular: "Project", plural: "projects" },
   skills: { singular: "Skill", plural: "skills" },
   mcp: { singular: "Connection", plural: "connections" },
 } as const;
@@ -243,8 +246,8 @@ function Choices({ options, selected, change, plugins, pluginSelection, changePl
   pluginSelection: PluginSelection;
   changePlugins: (value: PluginSelection) => void;
   items: ItemOptions;
-  itemSelection: ItemSelection;
-  changeItems: (value: ItemSelection) => void;
+  itemSelection: Required<ItemSelection>;
+  changeItems: (value: Required<ItemSelection>) => void;
 }) {
   const listId = useId();
   const pluginCategoriesInForm = options.filter(isPluginCategory);
@@ -359,7 +362,13 @@ function TransferStatus({ job, mode }: { job: Job | null; mode: TransferMode }) 
 
   return <div className="bie-transfer-status">
     {job.state === "running" && <div className="bie-alert bie-alert-info" role="status">
-      <span className="bie-spinner" aria-hidden="true" />
+      <svg className="bie-progress-ring" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="10" cy="10" r="7" stroke="currentColor" opacity=".24" strokeWidth="3" />
+        <path d="M10 3a7 7 0 0 1 7 7" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
+          <animateTransform attributeName="transform" type="rotate" from="0 10 10" to="360 10 10"
+            dur="1s" repeatCount="indefinite" />
+        </path>
+      </svg>
       {mode === "export" ? "Export" : "Import"} in progress… Keep BB open until it finishes.
     </div>}
     {job.state === "error" && <div className="bie-alert bie-alert-error" role="alert">
@@ -438,7 +447,7 @@ function ImportExport() {
         if (previous?.path === path && previous.fingerprint === inspection.fingerprint) {
           setReview({ inspection, draft: {
             ...previous, selection: previous.selection.filter((category) => inspection.categories.includes(category)),
-            items: previous.items ?? defaultItems(inspection.items),
+            items: { ...defaultItems(inspection.items), ...previous.items },
           } });
         } else {
           const draft = { path, fingerprint: inspection.fingerprint, selection: inspection.categories,

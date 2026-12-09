@@ -1,3 +1,4 @@
+import { projectScope } from "./projects.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -54,10 +55,11 @@ export const projectAppearancesSchema = z.array(z.strictObject({
 }));
 export type ProjectAppearances = z.infer<typeof projectAppearancesSchema>;
 
-export function exportProjectAppearances(db: Connection): ProjectAppearances {
+export function exportProjectAppearances(db: Connection, ids?: string[]): ProjectAppearances {
   const rows = db.prepare(`SELECT p.id AS projectId, kv.value FROM projects p
     JOIN plugin_kv kv ON kv.key = ? || p.id AND kv.plugin_id = ?
-    ORDER BY p.id`).all(projectAppearancePrefix, projectAppearancePlugin) as { projectId: string; value: string }[];
+    WHERE (? IS NULL OR p.id IN (SELECT value FROM json_each(?))) ORDER BY p.id`)
+    .all(projectAppearancePrefix, projectAppearancePlugin, ids ? 1 : null, JSON.stringify(ids ?? [])) as { projectId: string; value: string }[];
   return projectAppearancesSchema.parse(rows.map(({ projectId, value }) => ({ projectId, appearance: JSON.parse(value) })));
 }
 
@@ -131,22 +133,47 @@ function settingOwner(table: string, row: Row) {
   return typeof row.key === "string" && row.key.startsWith(providerPrefix) ? row.key.slice(providerPrefix.length) : null;
 }
 
-export function exportTables(db: Connection, selection: Category[], paths: ExportPaths, plugins: PluginSelection) {
+function appearanceOwner(table: string, row: Row) {
+  return table === "plugin_kv" && row.plugin_id === projectAppearancePlugin && typeof row.key === "string"
+    && row.key.startsWith(projectAppearancePrefix) ? row.key.slice(projectAppearancePrefix.length) : undefined;
+}
+
+export function exportTables(db: Connection, selection: Category[], paths: ExportPaths, plugins: PluginSelection, projectIds?: string[]) {
   const tables = new Map<Category, Tables>();
   const files = new Set(plugins.files);
   const settings = new Set(plugins.settings);
+  const ids = projectIds && new Set(projectIds);
+  const scope = projectIds && selection.includes("projects") ? projectScope(projectIds,
+    db.prepare("SELECT id, project_id, section_id FROM threads").all() as Row[],
+    db.prepare("SELECT id, project_id FROM environments").all() as Row[],
+    db.prepare("SELECT id, project_id FROM project_attachments").all() as Row[]) : undefined;
   if (selection.includes("projects")) {
-    const roots = db.prepare("SELECT s.path, p.name FROM project_sources s JOIN projects p ON s.project_id = p.id WHERE s.path IS NOT NULL").all() as Row[];
-    for (const row of roots) paths.root(String(row.path), String(row.name), "projects");
+    const roots = db.prepare("SELECT s.path, p.name, p.id FROM project_sources s JOIN projects p ON s.project_id = p.id WHERE s.path IS NOT NULL").all() as Row[];
+    for (const row of roots) if (!ids || ids.has(String(row.id))) paths.root(String(row.path), String(row.name), "projects");
   }
   for (const category of selection) {
     const data: Tables = {};
     for (const [table, where] of Object.entries(rules[category])) {
+      if (scope && category === "projects") {
+        // Avoid loading other projects' conversation bodies into memory.
+        const threadIds = "SELECT id FROM threads WHERE project_id IN (SELECT value FROM json_each(?))";
+        const byThread = ["events", "thread_search_segments", "thread_tabs", "thread_plugin_metadata"].includes(table);
+        const filter = byThread ? `thread_id IN (${threadIds})` : table === "retained_event_outputs"
+          ? `event_id IN (SELECT id FROM events WHERE thread_id IN (${threadIds}))` : undefined;
+        const query = db.prepare(`SELECT * FROM ${table} WHERE ${filter ?? where}`);
+        const rows = query.iterate(...(filter ? [JSON.stringify(projectIds)] : [])) as Iterable<Row>;
+        data[table] = [];
+        for (const row of rows) if (scope.select(table, row)) {
+          data[table].push(transformRow(scope.detachExternalReferences(table, row), table, category, (text) => paths.encode(text, category), true));
+        }
+        continue;
+      }
       let rows = db.prepare(`SELECT * FROM ${table} WHERE ${where}`).all() as Row[];
       if (category === "plugins") rows = rows.filter((row) => typeof row.id === "string" && files.has(row.id));
       if (category === "pluginSettings") rows = rows.filter((row) => {
         const id = settingOwner(table, row);
-        return typeof id === "string" && settings.has(id);
+        const project = appearanceOwner(table, row);
+        return typeof id === "string" && settings.has(id) && (!ids || project === undefined || ids.has(project));
       });
       if (table === "plugins") rows = rows.map((row) => Object.fromEntries([...pluginFields, "source_kind"].map((key) => [key, row[key]])));
       data[table] = rows.map((row) => transformRow(row, table, category, (text) => paths.encode(text, category), true));
@@ -216,7 +243,8 @@ function pluginRows(db: Connection, rows: Row[], profile: Profile, category: Cat
   insertRows(db, "plugins", result);
 }
 
-export function applyTables(db: Connection, data: Map<Category, Tables>, profile: Profile, transform: (value: string) => string, hasSource: (id: string) => boolean, plugins: PluginSelection) {
+export function applyTables(db: Connection, data: Map<Category, Tables>, profile: Profile, transform: (value: string) => string, hasSource: (id: string) => boolean, plugins: PluginSelection, projectIds?: string[]) {
+  const ids = projectIds && new Set(projectIds);
   db.pragma("defer_foreign_keys = ON");
   const files = new Set(plugins.files);
   const settings = new Set(plugins.settings);
@@ -228,19 +256,29 @@ export function applyTables(db: Connection, data: Map<Category, Tables>, profile
       if (category === "plugins") sourceRows = sourceRows.filter((row) => typeof row.id === "string" && files.has(row.id));
       if (category === "pluginSettings") sourceRows = sourceRows.filter((row) => {
         const id = settingOwner(table, row);
-        return typeof id === "string" && settings.has(id);
+        const project = appearanceOwner(table, row);
+        return typeof id === "string" && settings.has(id) && (!ids || project === undefined || ids.has(project));
       });
       const rows = sourceRows.map((row) => transformRow(row, table, category, transform, false));
       if (table === "plugins") { pluginRows(db, rows, profile, category, hasSource); continue; }
       if (category === "pluginSettings") {
         const key = table === "app_settings_values" ? "key" : "plugin_id";
         const remove = db.prepare(`DELETE FROM ${table} WHERE (${where}) AND ${key}=?`);
-        for (const id of settings) remove.run(key === "key" ? providerPrefix + id : id);
+        for (const id of settings) {
+          if (ids && table === "plugin_kv" && id === projectAppearancePlugin) {
+            db.prepare(`DELETE FROM plugin_kv WHERE (${where}) AND plugin_id=? AND
+              (substr(key, 1, ?) <> ? OR substr(key, ?) IN (SELECT value FROM json_each(?)))`)
+              .run(id, projectAppearancePrefix.length, projectAppearancePrefix, projectAppearancePrefix.length + 1, JSON.stringify(projectIds));
+          } else remove.run(key === "key" ? providerPrefix + id : id);
+        }
       } else if (category !== "projects") db.prepare(`DELETE FROM ${table} WHERE ${where}`).run();
       if (table === "threads") {
-        const existing = db.prepare("SELECT status FROM threads WHERE id=?");
+        const existing = db.prepare("SELECT project_id, status FROM threads WHERE id=?");
         for (const row of rows) {
           const old = existing.get(row.id) as Row | undefined;
+          if (old && ids && !ids.has(String(old.project_id))) {
+            throw new Error("An archived chat now belongs to an unselected project on this computer. Its history was preserved.");
+          }
           if (inProgress.has(String(old?.status))) throw new Error("An archived thread is running or pending in this BB. Stop it before importing its history.");
           if (inProgress.has(String(row.status))) row.status = "idle";
         }

@@ -32,12 +32,13 @@ export const pluginSelectionSchema = z.object({
   settings: z.array(slugSchema),
 }).strict();
 export type PluginSelection = z.infer<typeof pluginSelectionSchema>;
-export const itemCategories = ["skills", "mcp"] as const;
+export const itemCategories = ["skills", "mcp", "projects"] as const;
 export type ItemCategory = typeof itemCategories[number];
 const itemId = z.string().min(1);
 export const itemSelectionSchema = z.object({
   skills: z.array(itemId),
   mcp: z.array(itemId),
+  projects: z.array(slugSchema).optional(),
 }).strict();
 export type ItemSelection = z.infer<typeof itemSelectionSchema>;
 const itemOptionSchema = z.object({
@@ -46,9 +47,10 @@ const itemOptionSchema = z.object({
 export const itemOptionsSchema = z.object({
   skills: z.array(itemOptionSchema),
   mcp: z.array(itemOptionSchema),
+  projects: z.array(itemOptionSchema),
 });
 export type ItemOptions = z.infer<typeof itemOptionsSchema>;
-export const isItemCategory = (category: Category): category is ItemCategory => category === "skills" || category === "mcp";
+export const isItemCategory = (category: Category): category is ItemCategory => category === "skills" || category === "mcp" || category === "projects";
 const savedCategoriesSchema = z.array(categorySchema).max(categories.length);
 export const exportPreferencesSchema = z.object({
   selection: savedCategoriesSchema,

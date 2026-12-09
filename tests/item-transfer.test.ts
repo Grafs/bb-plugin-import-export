@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { parse, stringify } from "smol-toml";
-import { readZip } from "../archive.ts";
+import { readZip, writeZip } from "../archive.ts";
 import { inspectionSchema, type ItemSelection } from "../model.ts";
 import type { Profile } from "../paths.ts";
 import plugin from "../server.ts";
@@ -22,9 +22,10 @@ async function profile(home: string): Promise<Profile> {
     db.exec(`
       CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT);
       INSERT INTO __drizzle_migrations VALUES (1, 'fixture');
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT);
       CREATE TABLE plugins (id TEXT PRIMARY KEY, root_dir TEXT, source_kind TEXT, removed_at TEXT);
       CREATE TABLE plugin_settings (plugin_id TEXT, key TEXT, value TEXT);
-      CREATE TABLE plugin_kv (plugin_id TEXT, key TEXT, value TEXT);
+      CREATE TABLE plugin_kv (plugin_id TEXT, key TEXT, value TEXT, updated_at INTEGER, PRIMARY KEY(plugin_id, key));
       CREATE TABLE app_settings_values (key TEXT, value TEXT);
     `);
   } finally { db.close(); }
@@ -155,5 +156,131 @@ test("the plugin pauses MCP transfers and restores skills from mixed backups", {
     assert.equal(result.restartRequired, true);
     assert.equal(await readFile(join(target.data, "skills", "example", "SKILL.md"), "utf8"), "source skill");
     await assert.rejects(readFile(join(target.codex, "config.toml")), { code: "ENOENT" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+async function seedProjects(target: Profile, marker: string) {
+  const db = new Database(join(target.data, "bb.db"));
+  try {
+    db.exec(`
+      CREATE TABLE project_sources (id TEXT PRIMARY KEY, project_id TEXT, host_id TEXT, path TEXT, is_default INTEGER);
+      CREATE TABLE environments (id TEXT PRIMARY KEY, project_id TEXT, path TEXT, host_id TEXT, claim_path TEXT);
+      CREATE TABLE project_execution_defaults (project_id TEXT PRIMARY KEY);
+      CREATE TABLE thread_sections (id TEXT PRIMARY KEY);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, section_id TEXT, status TEXT, provider_id TEXT, parent_thread_id TEXT REFERENCES threads(id));
+      CREATE TABLE events (id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), provider_thread_id TEXT, data TEXT);
+      CREATE TABLE thread_plugin_metadata (thread_id TEXT PRIMARY KEY);
+      CREATE TABLE thread_search_segments (id TEXT PRIMARY KEY, thread_id TEXT);
+      CREATE TABLE thread_tabs (thread_id TEXT PRIMARY KEY);
+      CREATE TABLE prompt_history_entries (id TEXT PRIMARY KEY, project_id TEXT, thread_id TEXT);
+      CREATE TABLE project_attachments (id TEXT PRIMARY KEY, project_id TEXT);
+      CREATE TABLE project_attachment_threads (attachment_id TEXT, thread_id TEXT, PRIMARY KEY(attachment_id, thread_id));
+      CREATE TABLE retained_event_outputs (event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, value TEXT);
+    `);
+    for (const [index, id] of ["alpha", "beta", "gamma"].entries()) {
+      const dir = join(target.home, "workspaces", id);
+      await mkdir(dir, { recursive: true });
+      db.prepare("INSERT INTO projects VALUES (?, ?)").run(id, id.toUpperCase());
+      db.prepare("INSERT INTO project_sources VALUES (?, ?, NULL, ?, 1)").run(id, id, dir);
+      db.prepare("INSERT INTO environments VALUES (?, ?, ?, NULL, NULL)").run(id, id, dir);
+      db.prepare("INSERT INTO project_execution_defaults VALUES (?)").run(id);
+      db.prepare("INSERT INTO thread_sections VALUES (?)").run(id);
+      db.prepare("INSERT INTO project_attachments VALUES (?, ?)").run(id, id);
+      db.prepare("INSERT INTO plugin_kv VALUES ('projects-as-codex', ?, ?, 0)").run("project-appearance:" + id,
+        JSON.stringify({ icon: null, color: marker === "incoming" ? "#111111" : "#222222" }));
+      const session = `00000000-0000-0000-0000-00000000000${index}`;
+      for (const suffix of ["one", "two"]) {
+        const thread = id + "-" + suffix;
+        db.prepare("INSERT INTO threads VALUES (?, ?, ?, 'idle', 'codex', NULL)").run(thread, id, id);
+        db.prepare("INSERT INTO events VALUES (?, ?, ?, ?)").run(thread, thread, session, marker);
+        db.prepare("INSERT INTO thread_plugin_metadata VALUES (?)").run(thread);
+        db.prepare("INSERT INTO thread_search_segments VALUES (?, ?)").run(thread, thread);
+        db.prepare("INSERT INTO thread_tabs VALUES (?)").run(thread);
+        db.prepare("INSERT INTO prompt_history_entries VALUES (?, ?, ?)").run(thread, id, thread);
+        db.prepare("INSERT INTO project_attachment_threads VALUES (?, ?)").run(id, thread);
+        db.prepare("INSERT INTO retained_event_outputs VALUES (?, ?)").run(thread, marker);
+        await mkdir(join(target.data, "thread-storage", thread), { recursive: true });
+        await writeFile(join(target.data, "thread-storage", thread, "result.txt"), marker);
+      }
+      await mkdir(join(target.data, "attachments", id), { recursive: true });
+      await writeFile(join(target.data, "attachments", id, "note.txt"), marker);
+      const sessions = join(target.codex, "sessions", "2026", "12", "09");
+      await mkdir(sessions, { recursive: true });
+      await writeFile(join(sessions, `rollout-${session}.jsonl`), marker);
+    }
+    db.prepare("UPDATE threads SET parent_thread_id='gamma-one' WHERE id='alpha-two'").run();
+  } finally { db.close(); }
+}
+
+test("transfers selected projects with every chat, message, attachment and provider session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-transfer-projects-"));
+  try {
+    const source = await profile(join(root, "source"));
+    const target = await profile(join(root, "target"));
+    await seedProjects(source, "incoming");
+    await seedProjects(target, "original");
+    // BB can encounter links in a project's attachments. Their target must stay outside the backup.
+    await symlink(join(source.data, "attachments", "gamma"), join(source.data, "attachments", "alpha", "linked"), "junction");
+    const select = (...projects: string[]) => ({ projects, mcp: [], skills: [] });
+    const options = await listTransferItems(source, ["projects"]);
+    assert.deepEqual(options.projects.map((p) => p.id), ["alpha", "beta", "gamma"]);
+    await assert.rejects(exportProfile(source, root, ["projects"], undefined, select()), /Choose at least one/);
+    const backup = await exportProfile(source, root, ["projects"], undefined, select("alpha", "beta"));
+    assert.deepEqual(backup.warnings, []);
+    const legacy = join(root, "old.zip");
+    await readZip(backup.path, async (archive) => {
+      const names = [...archive.filenames];
+      const content = await archive.json("projects/data.json") as { tables: Record<string, { id: string }[]> };
+      assert.deepEqual(content.tables.threads.map((r) => r.id).sort(), ["alpha-one", "alpha-two", "beta-one", "beta-two"]);
+      assert.equal(content.tables.events.length, 4);
+      assert(!JSON.stringify(content).includes("gamma"));
+      assert(!JSON.stringify(archive.manifest).includes("gamma"));
+      assert(!names.some((name) => name.includes("gamma") || name.includes("linked")));
+      assert.equal(names.filter((n) => n.startsWith("projects/native/")).length, 2);
+      const folder = join(root, "legacy");
+      await archive.extract(folder, ["projects"], (path) => path !== "projects/project-list.json");
+      const { plugins: _plugins, ...metadata } = { ...archive.manifest, plugins: [] };
+      await writeZip(folder, legacy, { ...metadata, version: 1 });
+    });
+    for (const filename of [backup.path, legacy]) {
+      const inspection = await inspectProfile(target, filename);
+      assert.deepEqual(inspection.items.projects.map((p) => p.id), ["alpha", "beta"]);
+      for (const p of inspection.items.projects) assert.equal(p.mappings?.length, 1);
+      await assert.rejects(importProfile(target, filename, inspection.fingerprint, ["projects"], {}, undefined, select()), /Choose at least one/);
+      await importProfile(target, filename, inspection.fingerprint, ["projects"], {}, undefined, select("alpha"));
+      const db = new Database(join(target.data, "bb.db"));
+      try {
+        for (const [index, id] of ["alpha", "beta", "gamma"].entries()) {
+          const expected = id === "alpha" ? "incoming" : "original";
+          for (const suffix of ["one", "two"]) {
+            const thread = id + "-" + suffix;
+            assert.equal(db.prepare("SELECT data FROM events WHERE thread_id=?").pluck().get(thread), expected);
+            assert.equal(db.prepare("SELECT value FROM retained_event_outputs WHERE event_id=?").pluck().get(thread), expected);
+            assert.equal(await readFile(join(target.data, "thread-storage", thread, "result.txt"), "utf8"), expected);
+          }
+          assert.equal(await readFile(join(target.data, "attachments", id, "note.txt"), "utf8"), expected);
+          assert.equal(await readFile(join(target.codex, "sessions", "2026", "12", "09",
+            `rollout-00000000-0000-0000-0000-00000000000${index}.jsonl`), "utf8"), expected);
+          const appearance = db.prepare("SELECT value FROM plugin_kv WHERE key=?").pluck().get("project-appearance:" + id) as string;
+          assert.equal(JSON.parse(appearance).color, id === "alpha" ? "#111111" : "#222222");
+        }
+        assert.deepEqual(db.pragma("foreign_key_check"), []);
+      } finally { db.close(); }
+    }
+    const plugin = { files: [], settings: ["projects-as-codex"] };
+    const mixed = await exportProfile(source, root, ["projects", "pluginSettings"], plugin, select("alpha", "beta"));
+    const mixedReview = await inspectProfile(target, mixed.path);
+    await importProfile(target, mixed.path, mixedReview.fingerprint, ["projects", "pluginSettings"], {}, plugin, select("alpha"));
+    const moved = new Database(join(target.data, "bb.db"));
+    try {
+      const stored = moved.prepare("SELECT value FROM plugin_kv WHERE key='project-appearance:beta'").pluck().get() as string;
+      assert.equal(JSON.parse(stored).color, "#222222");
+      moved.prepare("UPDATE threads SET project_id='gamma' WHERE id='alpha-one'").run();
+      moved.prepare("UPDATE events SET data='moved locally' WHERE thread_id='alpha-one'").run();
+      const inspection = await inspectProfile(target, backup.path);
+      await assert.rejects(importProfile(target, backup.path, inspection.fingerprint, ["projects"], {}, undefined, select("alpha")),
+        /belongs to an unselected project/);
+      assert.equal(moved.prepare("SELECT data FROM events WHERE thread_id='alpha-one'").pluck().get(), "moved locally");
+    } finally { moved.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -184,6 +184,7 @@
 .bie-alert-error > span { color: var(--bie-danger); }
 .bie-warnings { display: grid; gap: 4px; padding-left: 28px; list-style: disc; }
 .bie-warnings li::marker { color: var(--bie-warn); }
+.bie-progress-ring { flex: none; width: 17px; height: 17px; color: var(--bie-accent); }
 .bie-spinner {
   flex: none; width: 13px; height: 13px; margin-top: 1px; border-radius: 50%;
   border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: var(--bie-accent);

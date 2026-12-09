@@ -10,7 +10,7 @@ const claudeFile = new RegExp(`^(${sessionId})\\.jsonl$`, "i");
 export const nativeSchema = z.array(z.object({ kind: z.enum(["codex", "claude"]), file: z.string(), workspace: z.string().optional() }).strict());
 type Native = z.infer<typeof nativeSchema>;
 
-export async function exportSessions(profile: Profile, stage: string, tables: Tables, warn: (message: string) => void) {
+function wantedSessions(tables: Tables) {
   const wanted = new Map<"codex" | "claude", Map<string, string | undefined>>([["codex", new Map()], ["claude", new Map()]]);
   const threads = new Map(tables.threads.map((thread) => [thread.id, thread]));
   const envs = new Map(tables.environments.map((item) => [item.id, item.path]));
@@ -23,6 +23,19 @@ export async function exportSessions(profile: Profile, stage: string, tables: Ta
     const cwd = envs.get(thread.environment_id) ?? sources.get(thread.project_id);
     wanted.get(kind)!.set(event.provider_thread_id.toLowerCase(), typeof cwd === "string" ? cwd : undefined);
   }
+  return wanted;
+}
+
+export function selectSessions(native: Native, tables: Tables) {
+  const wanted = wantedSessions(tables);
+  return native.filter(({ kind, file }) => {
+    const id = (kind === "codex" ? codexFile : claudeFile).exec(file.split("/").at(-1)!)?.[1];
+    return id && wanted.get(kind)!.has(id.toLowerCase());
+  });
+}
+
+export async function exportSessions(profile: Profile, stage: string, tables: Tables, warn: (message: string) => void) {
+  const wanted = wantedSessions(tables);
   const output: Native = [];
   const collect = async (kind: "codex" | "claude", source: string, subdirectory: string, depth: number) => {
     const targets = wanted.get(kind)!;

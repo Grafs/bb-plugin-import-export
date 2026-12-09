@@ -94,6 +94,7 @@ export function configItems(configs: Map<Category, unknown>): ItemOptions {
   const roots = configs.has("skills") ? skillRootsSchema.parse(configs.get("skills")).sharedSkillRoots : undefined;
   const connections = configs.has("mcp") ? mcpConfig.parse(configs.get("mcp")) : undefined;
   return {
+    projects: [],
     skills: roots && (roots.user.length || roots.project.length) ? [{
       id: sharedSkillRootsId, name: "Shared skill folders", source: "BB settings", mappings: portableMappings(roots),
     }] : [],
