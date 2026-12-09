@@ -37,9 +37,9 @@ function pack(item) {
   const fd = openSync(item.filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
     function check() {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.dev !== item.dev || stat.ino !== item.ino || stat.size !== item.size ||
-          stat.ctimeMs !== item.ctimeMs || stat.mtimeMs !== item.mtimeMs || stat.mode !== item.mode) {
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.dev !== item.dev || stat.ino !== item.ino || Number(stat.size) !== item.size ||
+          stat.ctimeNs !== item.ctimeNs || stat.mtimeNs !== item.mtimeNs || Number(stat.mode) !== item.mode) {
         throw new Error("A file changed during backup. Start the export again.");
       }
     }

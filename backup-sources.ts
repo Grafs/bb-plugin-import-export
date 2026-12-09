@@ -1,9 +1,9 @@
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { safeRelative } from "./paths.ts";
 
-export type Source = { filename: string; path: string; size: number; mode: number; dev: number; ino: number; mtimeMs: number; ctimeMs: number };
+export type Source = { filename: string; path: string; size: number; mode: number; dev: bigint; ino: bigint; mtimeMs: number; mtimeNs: bigint; ctimeNs: bigint };
 export type WalkOptions = { skip?: (name: string, path: string) => boolean; skipped?: (path: string) => void; followLinks?: boolean };
 export const maxFiles = 500_000;
 export const maxBytes = 256 * 1024 ** 3;
@@ -26,8 +26,8 @@ export class BackupSources {
       const results = await Promise.allSettled(batch.map(async (item): Promise<Pending[]> => {
         let { filename, path, ancestors } = item;
         if (filename === this.temporaryRoot) return [];
-        let stat: Stats;
-        try { stat = await lstat(filename); }
+        let stat: BigIntStats;
+        try { stat = await lstat(filename, { bigint: true }); }
         catch (error) {
           if (!ancestors.length && (error as NodeJS.ErrnoException).code === "ENOENT") return [];
           throw error;
@@ -36,7 +36,7 @@ export class BackupSources {
           if (!options.followLinks) { options.skipped?.(filename); return []; }
           try { filename = await realpath(filename); } catch { options.skipped?.(filename); return []; }
           if (filename === this.temporaryRoot) return [];
-          stat = await lstat(filename);
+          stat = await lstat(filename, { bigint: true });
         }
         if (stat.isDirectory()) {
           const actual = resolve(filename);
@@ -55,9 +55,11 @@ export class BackupSources {
           const name = path.toLowerCase();
           if (!safeRelative(path) || this.names.has(name)) throw new Error("The selected data contains an invalid or duplicate archive path.");
           this.names.add(name);
-          this.bytes += stat.size;
+          const size = Number(stat.size);
+          this.bytes += size;
           if (this.names.size > maxFiles || this.bytes > maxBytes) throw new Error("The selected data exceeds the archive size limit.");
-          this.files.set(path, { filename, path, size: stat.size, mode: stat.mode, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+          this.files.set(path, { filename, path, size, mode: Number(stat.mode), dev: stat.dev, ino: stat.ino,
+            mtimeMs: Number(stat.mtimeMs), mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs });
         } else options.skipped?.(filename);
         return [];
       }));
@@ -74,9 +76,9 @@ export class BackupSources {
   }
 }
 
-export function verifySource(source: Source, stat: Stats) {
-  if (!stat.isFile() || source.size !== stat.size || source.dev !== stat.dev || source.ino !== stat.ino ||
-      source.mode !== stat.mode || source.mtimeMs !== stat.mtimeMs || source.ctimeMs !== stat.ctimeMs) {
+export function verifySource(source: Source, stat: BigIntStats) {
+  if (!stat.isFile() || source.size !== Number(stat.size) || source.dev !== stat.dev || source.ino !== stat.ino ||
+      source.mode !== Number(stat.mode) || source.mtimeNs !== stat.mtimeNs || source.ctimeNs !== stat.ctimeNs) {
     throw new Error("A file changed during backup. Start the export again.");
   }
 }

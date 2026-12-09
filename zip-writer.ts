@@ -54,7 +54,7 @@ function header(info: RecordInfo, central: boolean) {
 async function readSmall(source: Source) {
   const file = await open(source.filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
-    verifySource(source, await file.stat());
+    verifySource(source, await file.stat({ bigint: true }));
     const data = Buffer.allocUnsafe(source.size);
     let offset = 0;
     while (offset < data.length) {
@@ -62,7 +62,7 @@ async function readSmall(source: Source) {
       if (!bytesRead) throw new Error("A backup source ended unexpectedly.");
       offset += bytesRead;
     }
-    verifySource(source, await file.stat());
+    verifySource(source, await file.stat({ bigint: true }));
     return data;
   } finally { await file.close(); }
 }
@@ -166,7 +166,7 @@ export async function writeArchive(file: FileHandle, metadata: Buffer, sources: 
       await flushSmall();
       const input = await open(source.filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       try {
-        verifySource(source, await input.stat());
+        verifySource(source, await input.stat({ bigint: true }));
         const info = { ...source, offset, checksum: 0, compressed: 0, streaming: true };
         await write(header(info, false));
         const start = offset;
@@ -195,7 +195,7 @@ export async function writeArchive(file: FileHandle, metadata: Buffer, sources: 
             await write(result.value);
           }
         }
-        verifySource(source, await input.stat());
+        verifySource(source, await input.stat({ bigint: true }));
         const size = source.size;
         info.compressed = offset - start;
         const wide = info.size >= 0xff000000 || info.compressed >= u32;
