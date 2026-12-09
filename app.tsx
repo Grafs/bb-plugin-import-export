@@ -377,7 +377,10 @@ function TransferStatus({ job, mode }: { job: Job | null; mode: TransferMode }) 
             dur="1s" repeatCount="indefinite" />
         </path>
       </svg>
-      {mode === "export" ? "Export" : "Import"} in progress… Keep BB open until it finishes.
+      <span>{job.progress?.phase ?? (mode === "export" ? "Export in progress" : "Import in progress")}…
+        {job.progress && (job.progress.totalFiles !== undefined || job.progress.files > 0) &&
+          ` ${job.progress.files.toLocaleString()}${job.progress.totalFiles === undefined ? "" : " / " + job.progress.totalFiles.toLocaleString()} files · ${(job.progress.bytes / 1048576).toFixed(1)} MiB${job.progress.totalBytes === undefined ? "" : " / " + (job.progress.totalBytes / 1048576).toFixed(1) + " MiB"}`}
+        {" "}Keep BB open until it finishes.</span>
     </div>}
     {job.state === "error" && <div className="bie-alert bie-alert-error" role="alert">
       <Icon name="CircleAlert" fallback="TriangleAlert" className="bie-icon" /><span>{job.message}</span>

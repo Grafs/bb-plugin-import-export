@@ -1,41 +1,45 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { lstat, mkdir, open, readdir, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { crc32 } from "node:zlib";
 import * as yauzl from "yauzl";
-import { ZipFile } from "yazl";
-import { categorySchema, manifestSchema, type Category, type Manifest } from "./model.ts";
+import { BackupSources, maxBytes, maxFiles } from "./backup-sources.ts";
+import { ArchiveWorkers, type ExtractItem } from "./archive-workers.ts";
+import { writeArchive } from "./zip-writer.ts";
+import { categorySchema, manifestSchema, type Category, type Manifest, type ReportProgress } from "./model.ts";
 import { safeRelative } from "./paths.ts";
 
 const manifestFile = "manifest.json";
 const maxManifestBytes = 8 * 1024 * 1024;
-const maxFiles = 500_000;
-const maxBytes = 256 * 1024 ** 3;
 const readBlockSize = 256 * 1024;
 
 // The ZIP reader requests each directory header and filename separately.
 class BufferedZipReader extends yauzl.RandomAccessReader {
-  private block: Buffer = Buffer.alloc(0);
-  private blockStart = 0;
+  private readonly blocks = new Map<number, Promise<Buffer>>();
 
   constructor(private readonly file: FileHandle) { super(); }
 
-  override read(buffer: Buffer, offset: number, length: number, position: number, callback: (error: Error | null, bytesRead?: number) => void) {
-    const start = position - this.blockStart;
-    if (start >= 0 && start + length <= this.block.length) {
-      this.block.copy(buffer, offset, start, start + length);
-      queueMicrotask(() => callback(null, length));
-      return;
+  async slice(position: number, length: number): Promise<Buffer> {
+    if (!length) return Buffer.alloc(0);
+    const start = Math.floor(position / readBlockSize) * readBlockSize;
+    let block = this.blocks.get(start);
+    if (!block) {
+      const buffer = Buffer.allocUnsafe(readBlockSize);
+      block = this.file.read(buffer, 0, buffer.length, start).then(({ bytesRead }) => buffer.subarray(0, bytesRead));
+      this.blocks.set(start, block);
+      if (this.blocks.size > 16) this.blocks.delete(this.blocks.keys().next().value!);
     }
-    const block = Buffer.allocUnsafe(Math.max(length, readBlockSize));
-    void this.file.read(block, 0, block.length, position).then(({ bytesRead }) => {
-      this.block = block.subarray(0, bytesRead);
-      this.blockStart = position;
-      callback(null, this.block.copy(buffer, offset, 0, Math.min(length, bytesRead)));
-    }, callback);
+    const bytes = await block;
+    const part = bytes.subarray(position - start, position - start + length);
+    if (part.length === length || bytes.length < readBlockSize) return part;
+    return Buffer.concat([part, await this.slice(position + part.length, length - part.length)]);
+  }
+
+  override read(buffer: Buffer, offset: number, length: number, position: number, callback: (error: Error | null, bytesRead?: number) => void) {
+    void this.slice(position, length).then(bytes => callback(null, bytes.copy(buffer, offset)), callback);
   }
 
   override _readStreamForRange(start: number, end: number) {
@@ -53,48 +57,44 @@ class BufferedZipReader extends yauzl.RandomAccessReader {
   }
 }
 
-export async function writeZip(stage: string, output: string, manifest: Manifest) {
-  const archive = new ZipFile();
-  const stream = pipeline(archive.outputStream, createWriteStream(output, { flags: "wx", mode: 0o600 }));
-  archive.on("error", (error) => (archive.outputStream as NodeJS.ReadableStream & { destroy(error: Error): void }).destroy(error));
-  const finished = stream.then(() => null, (error: Error) => error);
-  let count = 0;
-  let size = 0;
-  const add = async (relative: string) => {
-    for (const entry of await readdir(join(stage, relative), { withFileTypes: true })) {
-      const path = `${relative}/${entry.name}`;
-      if (!safeRelative(path)) throw new Error("The selected data includes a filename that cannot be used across platforms.");
-      if (entry.isDirectory()) await add(path);
-      if (entry.isFile()) {
-        const filename = join(stage, path);
-        const stat = await lstat(filename);
-        size += stat.size;
-        if (++count > maxFiles || size > maxBytes) throw new Error("The selected data exceeds the archive size limit.");
-        archive.addFile(filename, path);
-      }
+function counter(report: ReportProgress | undefined, phase: "Writing archive" | "Restoring files", totalFiles: number, totalBytes: number) {
+  let files = 0, bytes = 0, next = 0;
+  report?.({ phase, files, bytes, totalFiles, totalBytes });
+  return (count: number, size: number) => {
+    files += count;
+    bytes += size;
+    const now = Date.now();
+    if (report && (now >= next || files === totalFiles)) {
+      report({ phase, files, bytes, totalFiles, totalBytes });
+      next = now + 200;
     }
   };
+}
+
+export async function writeZip(stage: string, output: string, manifest: Manifest, sources = new BackupSources(), report?: ReportProgress) {
+  const metadata = Buffer.from(JSON.stringify(manifestSchema.parse(manifest)));
+  if (metadata.length > maxManifestBytes) throw new Error("The archive has too much metadata.");
+  for (const category of manifest.categories) await sources.collect(join(stage, category), category);
+  for (const category of manifest.categories) if (!sources.files.has(category + "/data.json")) throw new Error("A category is missing its data file.");
+  if (metadata.length + sources.bytes > maxBytes) throw new Error("The selected data exceeds the archive size limit.");
+  const file = await open(output, "wx", 0o600);
+  const progress = counter(report, "Writing archive", sources.files.size + 1, sources.bytes + metadata.length);
   try {
-    const metadata = Buffer.from(JSON.stringify(manifestSchema.parse(manifest)));
-    if (metadata.length > maxManifestBytes) throw new Error("The archive has too much metadata.");
-    archive.addBuffer(metadata, manifestFile);
-    for (const category of manifest.categories) await add(category);
-    archive.end();
+    try { await writeArchive(file, metadata, sources.files.values(), size => progress(1, size)); }
+    finally { await file.close(); }
   } catch (error) {
-    archive.emit("error", error);
-    await finished;
+    await rm(output, { force: true });
     throw error;
   }
-  const error = await finished;
-  if (error) throw error;
 }
 
 export type Archive = {
   manifest: Manifest;
   fingerprint: string;
   filenames: Iterable<string>;
+  has(path: string): boolean;
   json(path: string, maxBytes?: number): Promise<unknown>;
-  extract(stage: string, selection: Category[], include?: (path: string) => boolean): Promise<void>;
+  extract(stage: string, selection: Category[], include?: (path: string) => boolean, report?: ReportProgress): Promise<void>;
 };
 
 export async function readZip<T>(file: string, action: (archive: Archive) => Promise<T>) {
@@ -104,7 +104,8 @@ export async function readZip<T>(file: string, action: (archive: Archive) => Pro
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error("Select a regular BB backup archive.");
-    const archive = zip = await yauzl.fromRandomAccessReaderPromise(new BufferedZipReader(handle), stat.size, {
+    const reader = new BufferedZipReader(handle);
+    const archive = zip = await yauzl.fromRandomAccessReaderPromise(reader, stat.size, {
       lazyEntries: true, autoClose: false, strictFileNames: true, validateEntrySizes: true,
     });
     if (archive.entryCount > maxFiles + 1) throw new Error("The archive has too many files.");
@@ -149,30 +150,57 @@ export async function readZip<T>(file: string, action: (archive: Archive) => Pro
     }
     for (const category of manifest.categories) if (!entries.has(`${category}/data.json`)) throw new Error("A category is missing its data file.");
 
-    return await action({ manifest, fingerprint, get filenames() { return entries.keys(); }, async json(path, maxBytes = Infinity) {
+    return await action({ manifest, fingerprint, has: path => entries.has(path), get filenames() { return entries.keys(); }, async json(path, maxBytes = Infinity) {
       const entry = entries.get(path);
       if (!entry) throw new Error("A category is missing its data file.");
       if (entry.uncompressedSize > maxBytes) throw new Error("An archive metadata file is too large.");
       return JSON.parse(await read(entry));
-    }, async extract(stage, selection, include) {
-      const directories = new Set<string>();
+    }, async extract(stage, selection, include, report) {
+      const directories = new Map<string, Promise<unknown>>();
+      const small: ExtractItem[] = [];
+      const large: [string, yauzl.Entry][] = [];
       for (const [path, entry] of entries) {
-        if (!selection.some((category) => path.startsWith(`${category}/`))) continue;
-        if (include && !include(path)) continue;
-        const output = join(stage, ...path.split("/"));
-        const parent = dirname(output);
-        if (!directories.has(parent)) {
-          await mkdir(parent, { recursive: true });
-          directories.add(parent);
-        }
-        let sum = 0;
-        const checked = new Transform({ transform(chunk: Buffer, _, done) {
-          sum = crc32(chunk, sum);
-          done(null, chunk);
-        }, flush(done) { done(sum === entry.crc32 ? undefined : new Error("An archive entry is damaged.")); } });
-        const mode = (entry.externalFileAttributes >>> 16) & 0o111;
-        await pipeline(await archive.openReadStreamPromise(entry), checked, createWriteStream(output, { flags: "wx", mode: 0o600 | mode }));
+        if (!selection.some(category => path.startsWith(category + "/")) || (include && !include(path))) continue;
+        if (entry.uncompressedSize <= readBlockSize && entry.compressedSize <= readBlockSize) {
+          small.push({ output: join(stage, path), offset: entry.relativeOffsetOfLocalHeader, compressed: entry.compressedSize,
+            size: entry.uncompressedSize, checksum: entry.crc32, method: entry.compressionMethod, mode: 0o600 | ((entry.externalFileAttributes >>> 16) & 0o111) });
+        } else large.push([path, entry]);
       }
+      const progress = counter(report, "Restoring files", small.length + large.length, small.reduce((n, e) => n + e.size, 0) + large.reduce((n, [, e]) => n + e.uncompressedSize, 0));
+      const workers = new ArchiveWorkers(Math.min(8, Math.ceil(small.length / 64)), handle.fd);
+      const pending = large.values();
+      let next = 0, stopped = false;
+      async function extractSmall(index: number) {
+        while (!stopped && next < small.length) {
+          const batch = small.slice(next, next + 64);
+          next += batch.length;
+          await workers.run(index, batch);
+          progress(batch.length, batch.reduce((n, item) => n + item.size, 0));
+        }
+      }
+      async function worker() {
+        for (const [path, entry] of pending) {
+          if (stopped) return;
+          const output = join(stage, path);
+          const parent = dirname(output);
+          let ready = directories.get(parent);
+          if (!ready) directories.set(parent, ready = mkdir(parent, { recursive: true }));
+          await ready;
+          const mode = 0o600 | ((entry.externalFileAttributes >>> 16) & 0o111);
+          let sum = 0;
+          const checked = new Transform({ transform(chunk: Buffer, _, done) {
+            sum = crc32(chunk, sum);
+            done(null, chunk);
+          }, flush(done) { done(sum === entry.crc32 ? undefined : new Error("An archive entry is damaged.")); } });
+          await pipeline(await archive.openReadStreamPromise(entry), checked, createWriteStream(output, { flags: "wx", mode }));
+          progress(1, entry.uncompressedSize);
+        }
+      }
+      try {
+        const jobs = [...Array.from({ length: workers.count }, (_, i) => extractSmall(i)), worker(), worker()];
+        const results = await Promise.allSettled(jobs.map(job => job.catch(error => { stopped = true; throw error; })));
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      } finally { await workers.close(); }
     } });
   } finally {
     zip?.close();

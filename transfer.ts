@@ -1,15 +1,16 @@
 import { archivedProjectOptions, projectOptions, selectProjectTables } from "./projects.ts";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
+import { BackupSources } from "./backup-sources.ts";
 import { readZip, writeZip, type Archive } from "./archive.ts";
 import { configItems, exportConfig, filterConfigItems, prepareConfig, readOptional, readTransferConfig } from "./config.ts";
 import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAppearances, exportTables, isPortablePlugin, pluginRegistrations, pluginRoots, pluginSettingsIds, projectAppearancesSchema, schemaVersion, storedPluginIds, tablesSchema, type ProjectAppearances, type Row, type Tables } from "./database.ts";
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
-import { standaloneProjectId, standaloneChatsLabel, categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
+import { standaloneProjectId, standaloneChatsLabel, categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type ReportProgress, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
 import { exportSessions, importSessions, nativeSchema, selectSessions } from "./sessions.ts";
 
@@ -127,7 +128,7 @@ async function archiveItems(archive: Archive, selection: Category[], projectRows
   if (selection.includes("projects")) {
     const index = "projects/project-list.json";
     if (projectRows) items.projects = projectOptions(projectRows);
-    else if ([...archive.filenames].includes(index)) {
+    else if (archive.has(index)) {
       items.projects = itemOptionsSchema.shape.projects.parse(await archive.json(index));
     } else {
       const { tables } = payload.parse(await archive.json("projects/data.json"));
@@ -191,11 +192,13 @@ async function expectedCopy(source: string, destination: string, options: Parame
   await copyTree(source, destination, options);
 }
 
-export async function exportProfile(profile: Profile, folder: string, requested: Category[], pluginSelection?: PluginSelection, itemSelection?: ItemSelection) {
+export async function exportProfile(profile: Profile, folder: string, requested: Category[], pluginSelection?: PluginSelection, itemSelection?: ItemSelection, report?: ReportProgress) {
+  report?.({ phase: "Preparing", files: 0, bytes: 0 });
   const target = await exportFolder(folder);
   const time = new Date().toISOString();
   const tmp = await mkdtemp(join(profile.data, ".bb-export-"));
   let tempFile: string | undefined;
+  const sources = new BackupSources(tmp, report && ((files, bytes) => report({ phase: "Preparing", files, bytes })));
   const warnings = new Set<string>();
   const warn = (message: string) => warnings.add(message);
   const paths = new ExportPaths(profile);
@@ -250,9 +253,9 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           for (const [id, root] of roots) {
             if (!archivedFiles.has(id)) continue;
             const source = await realpath(root).catch(() => { throw new Error(`Installed plugin ${id} could not be read.`); });
-            const dest = join(stage, "sources", id);
-            await copyTree(source, dest, { skip: excludePrivateFiles, skipped });
-            await validatePluginSource(id, dest);
+            const prefix = `plugins/sources/${id}`;
+            await sources.collect(source, prefix, { skip: excludePrivateFiles, skipped });
+            await validatePluginSource(id, source, path => sources.files.has(prefix + "/" + path));
           }
           break;
         case "pluginSettings": {
@@ -261,19 +264,18 @@ export async function exportProfile(profile: Profile, folder: string, requested:
             for (const entry of await entries(source)) {
               if (excludedState.test(entry.name) || excludePrivateFiles(entry.name) || !safeRelative(entry.name)) continue;
               if (entry.name === "data.db" && entry.isFile()) { await mkdir(dest, { recursive: true }); await snapshot(join(source, entry.name), join(dest, entry.name)); }
-              else await copyTree(join(source, entry.name), join(dest, entry.name), { skip: excludePrivateFiles, skipped });
+              else await sources.collect(join(source, entry.name), `pluginSettings/state/${id}/${entry.name}`, { skip: excludePrivateFiles, skipped });
             }
           }
           break;
         }
         case "skills": {
           const source = join(profile.data, "skills");
-          const dest = join(stage, "skills");
           const options = { followLinks: true, skip: excludePrivateFiles, skipped };
-          if (!items) await expectedCopy(source, dest, options);
+          if (!items) await sources.collect(source, "skills/skills", options);
           else for (const skill of skills.filter(({ id }) => skillIds.has(id))) {
-            await expectedCopy(join(source, skill.name), join(dest, skill.name), options);
-            if (!await statOptional(join(dest, skill.name, "SKILL.md"))) throw new Error(`Installed skill ${skill.name} could not be read.`);
+            await sources.collect(join(source, skill.name), `skills/skills/${skill.name}`, options);
+            if (!sources.files.has(`skills/skills/${skill.name}/SKILL.md`)) throw new Error(`Installed skill ${skill.name} could not be read.`);
           }
           break;
         }
@@ -285,12 +287,13 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           for (const [root, items] of [["attachments", tables.projects], ["thread-storage", tables.threads]] as const) {
             for (const { id } of items) {
               const key = slugSchema.parse(id);
-              await expectedCopy(join(profile.data, root, key), join(stage, root, key), { skip: excludePrivateFiles });
+              await sources.collect(join(profile.data, root, key), `projects/${root}/${key}`, { skip: excludePrivateFiles });
             }
           }
           native = await exportSessions(profile, stage, tables, warn);
           break;
       }
+      report?.({ phase: "Preparing", files: sources.files.size, bytes: sources.bytes });
       await writeFile(join(stage, "data.json"), JSON.stringify({ tables, config: config.get(category), native }), { mode: 0o600 });
     }
     const manifestFields = { format: "bb-import-export" as const, createdAt: time, platform: process.platform,
@@ -308,15 +311,27 @@ export async function exportProfile(profile: Profile, folder: string, requested:
       : options.length ? { ...manifestFields, version: 2, plugins: options } : { ...manifestFields, version: 1 };
     const name = `BB-backup-${time.replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const result = join(target, `${name}.zip`);
-    tempFile = join(target, `.${name}.partial`);
-    await writeZip(tmp, tempFile, manifest);
+    const partial = join(target, `.${name}.partial`);
+    await writeZip(tmp, partial, manifest, sources, report);
+    tempFile = partial;
+    report?.({ phase: "Publishing", files: sources.files.size, bytes: sources.bytes });
     await link(tempFile, result).catch(async (error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOSYS" && error.code !== "ENOTSUP" && error.code !== "EPERM") throw error;
-      const { copyFile } = await import("node:fs/promises");
-      await copyFile(tempFile!, result, constants.COPYFILE_EXCL);
+      const destination = await open(result, "wx", 0o600);
+      try {
+        const input = await open(partial, "r");
+        try {
+          for await (const chunk of input.createReadStream()) await destination.writeFile(chunk);
+        } finally { await input.close(); }
+      } catch (failure) {
+        await destination.close();
+        await rm(result, { force: true });
+        throw failure;
+      } finally { await destination.close(); }
     });
     return { path: result, warnings: [...warnings] };
   } finally {
+    report?.({ phase: "Cleaning up", files: sources.files.size, bytes: sources.bytes });
     if (tempFile) await rm(tempFile, { force: true }).catch(() => undefined);
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -344,9 +359,8 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
       if (origin) origins.set(row.id, origin);
     }
   }
-  const filenames = new Set(archive.filenames);
   const savedOriginsPath = ["pluginSettings", "plugins"]
-    .map((category) => `${category}/${originFile}`).find((path) => filenames.has(path));
+    .map((category) => `${category}/${originFile}`).find((path) => archive.has(path));
   if (savedOriginsPath) {
     const parsed = archivedOrigins.safeParse(await archive.json(savedOriginsPath, 1024 * 1024).catch(() => null));
     if (parsed.success) {
@@ -357,7 +371,7 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
   let registrations: Map<string, ReturnType<typeof pluginRegistrations>[number]>;
   try { registrations = new Map(pluginRegistrations(db).map((plugin) => [plugin.id, plugin])); }
   finally { db.close(); }
-  const originFor = (id: string) => origins.get(id) ?? (filenames.has(`plugins/sources/${id}/package.json`)
+  const originFor = (id: string) => origins.get(id) ?? (archive.has(`plugins/sources/${id}/package.json`)
     ? "custom" : pluginOrigin(registrations.get(id)?.source_kind));
   if (manifest.version !== 1) {
     return sortOptions(manifest.plugins.filter(({ id }) => isPortablePlugin(id)).map((plugin) => ({
@@ -367,7 +381,7 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
   if (manifest.categories.includes("pluginSettings")) {
     const { tables } = payload.parse(await archive.json("pluginSettings/data.json"));
     for (const id of [...files, ...pluginSettingsIds(tables)]) settings.add(id);
-    for (const filename of filenames) {
+    for (const filename of archive.filenames) {
       const [category, part, id] = filename.split("/");
       if (category === "pluginSettings" && part === "state" && isPortablePlugin(id)) settings.add(id);
     }
@@ -375,7 +389,7 @@ async function archivePlugins(profile: Profile, archive: Archive): Promise<Plugi
   if (!files.size && !settings.size) return [];
   return sortOptions(await Promise.all([...new Set([...files, ...settings])].map(async (id) => {
     const packagePath = `plugins/sources/${id}/package.json`;
-    const name = filenames.has(packagePath)
+    const name = archive.has(packagePath)
       ? pluginName(await archive.json(packagePath), id)
       : await readPluginName(registrations.get(id)?.root_dir, id);
     return { id, name, files: files.has(id), settings: settings.has(id), ...originField(originFor(id)) };
@@ -400,18 +414,20 @@ export async function inspectProfile(profile: Profile, path: string, available: 
   });
 }
 
-async function validatePluginSource(id: string, folder: string) {
+async function validatePluginSource(id: string, folder: string, included?: (path: string) => boolean) {
+  if (included && !included("package.json")) throw new Error(`Installed plugin ${id} is missing its manifest.`);
   const manifest = z.object({ name: z.string(), bb: z.object({ server: z.string().optional(), app: z.string().optional(), host: z.string().optional() }).passthrough() }).parse(JSON.parse(await readFile(join(folder, "package.json"), "utf8")));
   const name = manifest.name.split("/").at(-1)!.replace(/^bb-plugin-/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   if (name !== id) throw new Error(`Plugin files do not match registration ${id}.`);
   for (const file of [manifest.bb.server, manifest.bb.app, manifest.bb.host]) {
     if (!file) continue;
     const path = file.replace(/^\.\//, "");
-    if (!safeRelative(path) || !(await statOptional(join(folder, path)))?.isFile()) throw new Error(`Plugin ${id} has an invalid entry file.`);
+    if (!safeRelative(path) || !(included ? included(path) : (await statOptional(join(folder, path)))?.isFile())) throw new Error(`Plugin ${id} has an invalid entry file.`);
   }
 }
 
-export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection, itemSelection?: ItemSelection) {
+export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection, itemSelection?: ItemSelection, report?: ReportProgress) {
+  report?.({ phase: "Checking archive", files: 0, bytes: 0 });
   return readZip(absolute(filename), async (archive) => {
     if (archive.fingerprint !== fingerprint) throw new Error("The archive changed. Review it again before importing.");
     if (!requested.every((category) => archive.manifest.categories.includes(category))) throw new Error("The archive does not include every selected category.");
@@ -450,7 +466,8 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
         if (category === "pluginSettings" && part === "state") return settings.has(id);
         if (items && category === "skills" && part === "skills") return skillIds.has(skillOption(id).id);
         return true;
-      });
+      }, report);
+      report?.({ phase: "Preparing replacements", files: 0, bytes: 0 });
       const data = new Map<Category, Tables>();
       const configs = new Map<Category, unknown>();
       let native: z.infer<typeof nativeSchema> = [];
@@ -484,7 +501,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       await prepareConfig(profile, filterConfigItems(configs, items), decode, (path, content) => changes.text(path, content), !!items);
       const replace = async (category: Category, part: string) => {
         const source = join(stage, category, part);
-        await changes.stage(join(profile.data, part), await statOptional(source) ? source : undefined);
+        await changes.stage(join(profile.data, part), await statOptional(source) ? source : undefined, { moveSource: true });
       };
       if (selection.includes("settings")) { await replace("settings", "AGENTS.md"); await replace("settings", "theme"); }
       if (selection.includes("skills")) {
@@ -503,7 +520,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
             const source = join(stage, "pluginSettings", "state", id, entry.name);
             const dest = join(profile.data, "plugins", id, entry.name);
             if (entry.name === "data.db") await changes.sqlite(dest, source);
-            else await changes.stage(dest, source);
+            else await changes.stage(dest, source, { moveSource: true });
           }
         }
       }
@@ -514,7 +531,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
           for (const { id } of items) {
             const key = slugSchema.parse(id);
             const source = join(stage, "projects", root, key);
-            if (await statOptional(source)) await changes.stage(join(profile.data, root, key), source);
+            if (await statOptional(source)) await changes.stage(join(profile.data, root, key), source, { moveSource: true });
           }
         }
         await importSessions(profile, join(stage, "projects"), native, decode, changes);
@@ -529,9 +546,11 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
         applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins, requested.includes("projects") ? items?.projects : undefined);
         if (projectAppearances.length) applyProjectAppearances(db, data.get("projects")!.projects, projectAppearances);
       };
+      report?.({ phase: "Checking database", files: 0, bytes: 0 });
       db.exec("BEGIN IMMEDIATE");
       try { apply(); } finally { db.exec("ROLLBACK"); }
       try {
+        report?.({ phase: "Applying changes", files: 0, bytes: 0 });
         await changes.applyDatabases();
         db.transaction(() => { apply(); changes.applyFiles(); }).immediate();
       } catch (error) {
@@ -541,6 +560,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       return { restartRequired: true, warnings };
     } finally {
       db.close();
+      report?.({ phase: "Cleaning up", files: 0, bytes: 0 });
       await changes.cleanup();
       await rm(stage, { force: true, recursive: true }).catch(() => undefined);
     }

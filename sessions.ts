@@ -5,6 +5,7 @@ import { copyTree, entries, type FileChanges } from "./files.ts";
 import { safeRelative, type Profile } from "./paths.ts";
 
 const sessionId = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const exactSession = new RegExp(`^${sessionId}$`, "i");
 const codexFile = new RegExp(`(${sessionId})\\.jsonl$`, "i");
 const claudeFile = new RegExp(`^(${sessionId})\\.jsonl$`, "i");
 export const nativeSchema = z.array(z.object({ kind: z.enum(["codex", "claude"]), file: z.string(), workspace: z.string().optional() }).strict());
@@ -16,7 +17,7 @@ function wantedSessions(tables: Tables) {
   const envs = new Map(tables.environments.map((item) => [item.id, item.path]));
   const sources = new Map(tables.project_sources.filter((item) => item.is_default === 1).map((item) => [item.project_id, item.path]));
   for (const event of tables.events) {
-    if (typeof event.provider_thread_id !== "string" || !new RegExp(`^${sessionId}$`, "i").test(event.provider_thread_id)) continue;
+    if (typeof event.provider_thread_id !== "string" || !exactSession.test(event.provider_thread_id)) continue;
     const thread = threads.get(event.thread_id);
     const kind = thread?.provider_id === "codex" ? "codex" : thread?.provider_id === "claude-code" ? "claude" : undefined;
     if (!kind || !thread) continue;
@@ -69,14 +70,14 @@ export async function importSessions(profile: Profile, stage: string, native: Na
     if (!id || (kind === "codex" && (parts.length !== 4 || !parts.slice(0, 3).every((part) => /^\d{2,4}$/.test(part)))) || (kind === "claude" && parts.length !== 2)) throw new Error("Invalid provider session entry in archive.");
     const source = join(stage, "native", kind, ...parts);
     if (kind === "codex") {
-      await changes.stage(join(profile.codex, "sessions", ...parts), source);
+      await changes.stage(join(profile.codex, "sessions", ...parts), source, { moveSource: true });
       continue;
     }
     const cwd = workspace ? decode(workspace) : undefined;
     const folder = cwd && isAbsolute(cwd) ? cwd.replace(/[^a-z0-9]/gi, "-") : parts[0];
     const target = join(profile.claude, "projects", folder);
-    await changes.stage(join(target, filename), source);
+    await changes.stage(join(target, filename), source, { moveSource: true });
     const children = join(stage, "native", kind, parts[0], id);
-    if ((await entries(children)).length) await changes.stage(join(target, id), children);
+    if ((await entries(children)).length) await changes.stage(join(target, id), children, { moveSource: true });
   }
 }

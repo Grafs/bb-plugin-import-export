@@ -2,7 +2,7 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, slugSchema, transferCategories, transferSelectionSchema, type Job, type TransferMode } from "./model.ts";
+import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, slugSchema, transferCategories, transferSelectionSchema, type Job, type ReportProgress, type TransferMode } from "./model.ts";
 import { browse } from "./picker.ts";
 import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, listTransferItems, profileFor } from "./transfer.ts";
 
@@ -33,11 +33,11 @@ export default async function plugin(bb: BbPluginApi) {
   const homeFolder = join(profile.home, ".bb");
   const defaultFolder = await stat(homeFolder).then((value) => value.isDirectory() ? homeFolder : profile.data, () => profile.data);
   let job: Job | null = null;
-  function start(mode: TransferMode, work: () => Promise<Job>) {
+  function start(mode: TransferMode, work: (report: ReportProgress) => Promise<Job>) {
     if (job?.state === "running") throw new Error("A transfer is already running.");
     const running = { state: "running" as const, mode };
     job = running;
-    void work().then((result) => { job = result; }, (error: unknown) => {
+    void work(progress => { job = { ...running, progress }; }).then((result) => { job = result; }, (error: unknown) => {
       job = { state: "error", mode, message: message(error, "The transfer failed.") };
     });
     return running;
@@ -78,12 +78,12 @@ export default async function plugin(bb: BbPluginApi) {
       try { return await inspectProfile(profile, path, transferCategories); }
       catch (error) { throw new Error(message(error, "The archive could not be read.")); }
     },
-    exportStart: ({ path, selection, plugins, items }) => start("export", async () => {
+    exportStart: ({ path, selection, plugins, items }) => start("export", async report => {
       const folder = await exportFolder(path);
       await bb.storage.kv.set("exportFolder", folder);
-      return { state: "exported", ...await exportProfile(profile, folder, selection, plugins, items) };
+      return { state: "exported", ...await exportProfile(profile, folder, selection, plugins, items, report) };
     }),
-    importStart: ({ path, fingerprint, selection, paths, plugins, items }) => start("import", async () => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins, items) })),
+    importStart: ({ path, fingerprint, selection, paths, plugins, items }) => start("import", async report => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins, items, report) })),
     job: () => job,
   });
 }

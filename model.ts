@@ -131,7 +131,13 @@ export type Inspection = z.infer<typeof inspectionSchema>;
 
 const transferModeSchema = z.enum(["export", "import"]);
 export type TransferMode = z.infer<typeof transferModeSchema>;
-export const runningJobSchema = z.object({ state: z.literal("running"), mode: transferModeSchema });
+const progressSchema = z.object({
+  phase: z.enum(["Preparing", "Writing archive", "Checking archive", "Restoring files", "Preparing replacements", "Checking database", "Applying changes", "Publishing", "Cleaning up"]),
+  files: z.number(), bytes: z.number(), totalFiles: z.number().optional(), totalBytes: z.number().optional(),
+});
+export type TransferProgress = z.infer<typeof progressSchema>;
+export type ReportProgress = (progress: TransferProgress) => void;
+export const runningJobSchema = z.object({ state: z.literal("running"), mode: transferModeSchema, progress: progressSchema.optional() });
 export const jobSchema = z.discriminatedUnion("state", [
   runningJobSchema,
   z.object({ state: z.literal("error"), mode: transferModeSchema, message: z.string() }),

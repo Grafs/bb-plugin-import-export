@@ -25,6 +25,7 @@ function matchRoot(value: string, root: string) {
 export class ExportPaths {
   readonly mappings: PathMapping[] = [];
   private readonly roots: Root[];
+  private rootsChanged = true;
 
   constructor(private readonly profile: Profile) {
     this.roots = [
@@ -37,6 +38,7 @@ export class ExportPaths {
 
   plugin(source: string, id: string) {
     this.roots.push({ source: normalize(source), id: `plugin-${id}` });
+    this.rootsChanged = true;
   }
 
   root(source: string, label: string, category: Category) {
@@ -50,6 +52,7 @@ export class ExportPaths {
     if (!tail.length || !safeRelative(tail.join("/"))) return;
     this.mappings.push({ id, label, category, tail, preferHome });
     this.roots.push({ source: path, id, category });
+    this.rootsChanged = true;
   }
 
   encode(value: string, category: Category): string {
@@ -68,8 +71,11 @@ export class ExportPaths {
   }
 
   private find(value: string, category: Category) {
-    return this.roots.filter((root) => (!root.category || root.category === category) && matchRoot(value, root.source))
-      .sort((a, b) => b.source.length - a.source.length || Number(!!b.category) - Number(!!a.category))[0];
+    if (this.rootsChanged) {
+      this.roots.sort((a, b) => b.source.length - a.source.length || Number(!!b.category) - Number(!!a.category));
+      this.rootsChanged = false;
+    }
+    return this.roots.find((root) => (!root.category || root.category === category) && matchRoot(value, root.source));
   }
 }
 

@@ -10,6 +10,8 @@ BB brings coding agents such as Claude Code and Codex into one extensible worksp
 
 Import/Export creates a ZIP backup of selected BB data. Keep a copy before moving to another computer, or open a backup and restore just the parts you need.
 
+The transfer window shows the current phase, file count, and bytes processed. Large backups use parallel compression and extraction. Keep BB open until cleanup finishes.
+
 - **BB settings** · Back up portable app preferences and configuration.
 - **Plugins** · Choose files and settings independently for each plugin. Search by name, filter by origin, or select an entire column for the plugins shown.
 - **BB skills** · Choose individual skills saved in your BB profile. Plugin-provided skills travel with their plugins.

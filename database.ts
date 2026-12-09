@@ -209,6 +209,7 @@ function insertRows(db: Connection, table: string, rows: Row[]) {
   const columns = db.pragma(`table_info(${table})`) as { name: string; pk: number }[];
   const known = new Set(columns.map((column) => column.name));
   const primary = columns.filter((column) => column.pk).map((column) => column.name);
+  if (!primary.length && table === "project_execution_defaults") primary.push("project_id");
   const keys = rows.length ? Object.keys(rows[0]).sort() : [];
   if (!rows.length) return;
   if (!keys.length || keys.some((key) => !known.has(key)) || primary.some((column) => !keys.includes(column))) throw new Error(`Invalid archived columns for ${table}.`);

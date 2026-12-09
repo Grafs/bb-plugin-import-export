@@ -165,7 +165,7 @@ async function seedProjects(target: Profile, marker: string, projects = ["alpha"
     db.exec(`
       CREATE TABLE project_sources (id TEXT PRIMARY KEY, project_id TEXT, host_id TEXT, path TEXT, is_default INTEGER);
       CREATE TABLE environments (id TEXT PRIMARY KEY, project_id TEXT, path TEXT, host_id TEXT, claim_path TEXT);
-      CREATE TABLE project_execution_defaults (project_id TEXT PRIMARY KEY);
+      CREATE TABLE project_execution_defaults (project_id TEXT NOT NULL UNIQUE, preset TEXT);
       CREATE TABLE thread_sections (id TEXT PRIMARY KEY);
       CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, section_id TEXT, status TEXT, provider_id TEXT, parent_thread_id TEXT REFERENCES threads(id));
       CREATE TABLE events (id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), provider_thread_id TEXT, data TEXT);
@@ -183,7 +183,7 @@ async function seedProjects(target: Profile, marker: string, projects = ["alpha"
       db.prepare("INSERT INTO projects VALUES (?, ?)").run(id, id.toUpperCase());
       db.prepare("INSERT INTO project_sources VALUES (?, ?, NULL, ?, 1)").run(id, id, dir);
       db.prepare("INSERT INTO environments VALUES (?, ?, ?, NULL, NULL)").run(id, id, dir);
-      db.prepare("INSERT INTO project_execution_defaults VALUES (?)").run(id);
+      db.prepare("INSERT INTO project_execution_defaults VALUES (?, ?)").run(id, marker);
       db.prepare("INSERT INTO thread_sections VALUES (?)").run(id);
       db.prepare("INSERT INTO project_attachments VALUES (?, ?)").run(id, id);
       db.prepare("INSERT INTO plugin_kv VALUES ('projects-as-codex', ?, ?, 0)").run("project-appearance:" + id,
@@ -252,6 +252,7 @@ test("transfers selected projects with every chat, message, attachment and provi
       try {
         for (const [index, id] of ["alpha", "beta", "gamma"].entries()) {
           const expected = id === "alpha" ? "incoming" : "original";
+          assert.equal(db.prepare("SELECT preset FROM project_execution_defaults WHERE project_id=?").pluck().get(id), expected);
           for (const suffix of ["one", "two"]) {
             const thread = id + "-" + suffix;
             assert.equal(db.prepare("SELECT data FROM events WHERE thread_id=?").pluck().get(thread), expected);

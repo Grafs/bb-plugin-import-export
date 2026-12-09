@@ -119,7 +119,7 @@ export class FileChanges {
       if (probe.pragma("quick_check", { simple: true }) !== "ok") throw new Error("A plugin database in the archive is damaged.");
     } finally { probe.close(); }
     const stat = await statOptional(destination);
-    if (!stat) { await this.stage(destination, source); return; }
+    if (!stat) { await this.stage(destination, source, { moveSource: true }); return; }
     if (!stat.isFile()) throw new Error("A plugin database destination is not a regular file.");
     const dir = await this.temp(destination);
     const backup = join(dir, "previous.db");
