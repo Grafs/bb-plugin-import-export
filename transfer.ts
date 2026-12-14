@@ -12,6 +12,7 @@ import { applyProjectAppearances, applyTables, database, dbPath, exportProjectAp
 import { copyTree, entries, excludePrivateFiles, FileChanges, snapshot, statOptional } from "./files.ts";
 import { standaloneProjectId, standaloneChatsLabel, categories, isItemCategory, itemOptionsSchema, pluginOriginSchema, slugSchema, unavailableTransferMessage, type ReportProgress, type Category, type Inspection, type ItemOptions, type ItemSelection, type Manifest, type PluginOption, type PluginOrigin, type PluginSelection } from "./model.ts";
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
+import { needsProjectParts, readProjectParts, writeProjectParts } from "./project-history.ts";
 import { exportSessions, importSessions, nativeSchema, selectSessions } from "./sessions.ts";
 
 const payload = z.object({ tables: tablesSchema, config: z.unknown().optional(), native: nativeSchema.optional() }).strict();
@@ -21,6 +22,10 @@ const displayName = z.object({ bb: z.object({ name: z.string().trim().min(1).max
 const originFile = "plugin-origins.json";
 const projectAppearancesFile = "appearances.json";
 const archivedOrigins = z.record(slugSchema, pluginOriginSchema);
+
+async function readProjectData(archive: Archive) {
+  return archive.manifest.version === 4 ? readProjectParts(archive) : payload.parse(await archive.json("projects/data.json"));
+}
 
 function pluginOrigin(sourceKind: unknown): PluginOrigin | undefined {
   if (typeof sourceKind !== "string" || !sourceKind) return undefined;
@@ -131,7 +136,7 @@ async function archiveItems(archive: Archive, selection: Category[], projectRows
     else if (archive.has(index)) {
       items.projects = itemOptionsSchema.shape.projects.parse(await archive.json(index));
     } else {
-      const { tables } = payload.parse(await archive.json("projects/data.json"));
+      const { tables } = await readProjectData(archive);
       items.projects = archivedProjectOptions(tables);
     }
     items.projects = sortOptions(items.projects.map((item) => item.id === standaloneProjectId ? { ...item, name: standaloneChatsLabel } : item));
@@ -238,6 +243,8 @@ export async function exportProfile(profile: Profile, folder: string, requested:
     const options = await namePlugins(inventory.plugins.map(({ id }) => ({
       id, files: archivedFiles.has(id), settings: archivedSettings.has(id),
     })).filter(({ files, settings }) => files || settings), inventory.roots);
+    const projectData = data.get("projects");
+    const multipartProjects = projectData !== undefined && needsProjectParts(projectData);
     for (const category of selection) {
       const stage = join(tmp, category);
       await mkdir(stage);
@@ -294,7 +301,8 @@ export async function exportProfile(profile: Profile, folder: string, requested:
           break;
       }
       report?.({ phase: "Preparing", files: sources.files.size, bytes: sources.bytes });
-      await writeFile(join(stage, "data.json"), JSON.stringify({ tables, config: config.get(category), native }), { mode: 0o600 });
+      const content = category === "projects" && multipartProjects ? { parts: await writeProjectParts(stage, tables) } : { tables };
+      await writeFile(join(stage, "data.json"), JSON.stringify({ ...content, config: config.get(category), native }), { mode: 0o600 });
     }
     const manifestFields = { format: "bb-import-export" as const, createdAt: time, platform: process.platform,
       arch: process.arch, schema, categories: selection, mappings: paths.mappings, warnings: [...warnings] };
@@ -307,7 +315,9 @@ export async function exportProfile(profile: Profile, folder: string, requested:
       await writeFile(join(tmp, category, originFile), JSON.stringify(origins), { mode: 0o600 });
     }
     // Older versions restore whole sections, so they must reject item-selective backups.
-    const manifest: Manifest = items && selection.some(isItemCategory) ? { ...manifestFields, version: 3, plugins: options }
+    const itemSelectionEnabled = items !== undefined && selection.some(isItemCategory);
+    const manifest: Manifest = multipartProjects ? { ...manifestFields, version: 4, plugins: options, itemSelection: itemSelectionEnabled }
+      : itemSelectionEnabled ? { ...manifestFields, version: 3, plugins: options }
       : options.length ? { ...manifestFields, version: 2, plugins: options } : { ...manifestFields, version: 1 };
     const name = `BB-backup-${time.replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const result = join(target, `${name}.zip`);
@@ -433,8 +443,9 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
     if (!requested.every((category) => archive.manifest.categories.includes(category))) throw new Error("The archive does not include every selected category.");
     compatible(profile, archive.manifest);
     const plugins = selectedPlugins(await archivePlugins(profile, archive), requested, pluginSelection);
-    const projectData = requested.includes("projects") ? payload.parse(await archive.json("projects/data.json")) : undefined;
-    const items = itemSelection || archive.manifest.version === 3
+    const projectData = requested.includes("projects") ? await readProjectData(archive) : undefined;
+    const usesItemSelection = archive.manifest.version === 4 ? archive.manifest.itemSelection : archive.manifest.version === 3;
+    const items = itemSelection || usesItemSelection
       ? selectedItems(await archiveItems(archive, requested, projectData?.tables.projects), itemSelection) : undefined;
     const selection = selectedCategories(requested, plugins, items);
     const skillIds = new Set(items?.skills);

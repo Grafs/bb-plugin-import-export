@@ -341,6 +341,60 @@ test("transfers selected projects with every chat, message, attachment and provi
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("splits large chat histories and restores selected projects from all their parts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-transfer-history-parts-"));
+  try {
+    const source = await profile(join(root, "source"));
+    const target = await profile(join(root, "target"));
+    const ids = ["alpha", standaloneProjectId];
+    await seedProjects(source, "incoming", [...ids, "gamma"]);
+    await seedProjects(target, "original", [...ids, "gamma"]);
+
+    // Crossing the conservative string budget needs much less data than
+    // provoking a runtime string-allocation failure in the test process.
+    const text = 'Message "content" with a newline\n and emoji: 📎\n'.repeat(50_000);
+    const from = new Database(join(source.data, "bb.db"));
+    try {
+      const addEvent = from.prepare("INSERT INTO events (id, thread_id, data) VALUES (?, ?, ?)");
+      const addOutput = from.prepare("INSERT INTO retained_event_outputs VALUES (?, ?)");
+      from.transaction(() => {
+        for (let index = 0; index < 26; index++) {
+          const id = `extra-${index}`;
+          const project = ids[index % ids.length];
+          addEvent.run(id, `${project}-one`, text + index);
+          addOutput.run(id, text + index);
+        }
+      })();
+    } finally { from.close(); }
+
+    const { path } = await exportProfile(source, root, ["projects"], undefined, { projects: ids, skills: [], mcp: [] });
+    await readZip(path, async (archive) => {
+      assert.equal(archive.manifest.version, 4);
+      const paths = [...archive.filenames];
+      for (const table of ["events", "retained_event_outputs"]) {
+        assert(paths.filter((name) => name.startsWith(`projects/tables/${table}/`)).length > 1);
+      }
+    });
+    const inspection = await inspectProfile(target, path);
+    assert.deepEqual(inspection.items.projects.map(({ id }) => id).sort(), ids);
+    await importProfile(target, path, inspection.fingerprint, ["projects"], {}, undefined, { projects: [standaloneProjectId], skills: [], mcp: [] });
+
+    const to = new Database(join(target.data, "bb.db"));
+    try {
+      const select = (table: string, field: string) => to.prepare(`SELECT ${field} FROM ${table} WHERE ${table === "events" ? "id" : "event_id"} = ?`).pluck();
+      for (const [table, field] of [["events", "data"], ["retained_event_outputs", "value"]]) {
+        const row = select(table, field);
+        assert.equal(row.get("alpha-one"), "original");
+        assert.equal(row.get(`${standaloneProjectId}-one`), "incoming");
+        for (let index = 0; index < 26; index++) {
+          assert.equal(row.get(`extra-${index}`), index % 2 ? text + index : undefined);
+        }
+      }
+      assert.deepEqual(to.pragma("foreign_key_check"), []);
+    } finally { to.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("exports standalone Chats independently and restores project icons without plugin settings", async () => {
   const root = await mkdtemp(join(tmpdir(), "bb-transfer-standalone-"));
   try {

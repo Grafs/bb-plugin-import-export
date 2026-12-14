@@ -8,7 +8,8 @@ import { type ExportPaths, type Profile, importedPluginRoot, mapStrings } from "
 
 const cell = z.union([z.string(), z.number(), z.null()]);
 export type Row = Record<string, z.infer<typeof cell>>;
-export const tablesSchema = z.record(z.string(), z.array(z.record(z.string(), cell)));
+export const rowSchema = z.record(z.string(), cell);
+export const tablesSchema = z.record(z.string(), z.array(rowSchema));
 export type Tables = z.infer<typeof tablesSchema>;
 type Connection = Database.Database;
 
@@ -21,9 +22,9 @@ const mcpOnly = "plugin_id = 'bb--mcp'";
 const portablePlugins = `plugin_id NOT IN (${excludedSql})`;
 const safeKv = "key NOT LIKE '%credential%' AND key NOT LIKE '%secret%' AND key NOT LIKE '%token%' AND key NOT LIKE '%cursor:%'";
 const portablePluginRows = `id NOT IN (${excludedSql})`;
-const projectTables = ["projects", "project_sources", "environments", "project_execution_defaults", "thread_sections", "threads",
+export const projectTables = ["projects", "project_sources", "environments", "project_execution_defaults", "thread_sections", "threads",
   "events", "thread_plugin_metadata", "thread_search_segments", "thread_tabs", "prompt_history_entries",
-  "project_attachments", "project_attachment_threads", "retained_event_outputs"];
+  "project_attachments", "project_attachment_threads", "retained_event_outputs"] as const;
 
 const rules: Record<Category, Record<string, string>> = {
   settings: { app_settings: "1", app_settings_values: general, app_theme: "1", ui_preferences: "1", ui_preference_defaults: "1", system_experiments: "1", plugin_marketplaces: "1" },

@@ -113,6 +113,7 @@ export const manifestSchema = z.discriminatedUnion("version", [
   z.object({ ...manifestFields, version: z.literal(1) }).strict(),
   z.object({ ...manifestFields, version: z.literal(2), plugins: z.array(archivedPluginSchema) }).strict(),
   z.object({ ...manifestFields, version: z.literal(3), plugins: z.array(archivedPluginSchema) }).strict(),
+  z.object({ ...manifestFields, version: z.literal(4), plugins: z.array(archivedPluginSchema), itemSelection: z.boolean() }).strict(),
 ]);
 
 export type Manifest = z.infer<typeof manifestSchema>;
