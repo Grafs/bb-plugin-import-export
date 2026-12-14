@@ -20,22 +20,22 @@ const general = "key NOT LIKE 'pluginProviders:%' AND key NOT IN ('machineServer
 const mcpOnly = "plugin_id = 'bb--mcp'";
 const portablePlugins = `plugin_id NOT IN (${excludedSql})`;
 const safeKv = "key NOT LIKE '%credential%' AND key NOT LIKE '%secret%' AND key NOT LIKE '%token%' AND key NOT LIKE '%cursor:%'";
-const pluginState = `id NOT IN (${excludedSql}) AND removed_at IS NULL`;
+const portablePluginRows = `id NOT IN (${excludedSql})`;
 const projectTables = ["projects", "project_sources", "environments", "project_execution_defaults", "thread_sections", "threads",
   "events", "thread_plugin_metadata", "thread_search_segments", "thread_tabs", "prompt_history_entries",
   "project_attachments", "project_attachment_threads", "retained_event_outputs"];
 
 const rules: Record<Category, Record<string, string>> = {
   settings: { app_settings: "1", app_settings_values: general, app_theme: "1", ui_preferences: "1", ui_preference_defaults: "1", system_experiments: "1", plugin_marketplaces: "1" },
-  plugins: { plugins: pluginState },
+  plugins: { plugins: portablePluginRows },
   pluginSettings: { app_settings_values: "key LIKE 'pluginProviders:%'", plugin_settings: portablePlugins, plugin_kv: `${portablePlugins} AND ${safeKv}` },
   skills: {},
-  mcp: { plugins: "id = 'bb--mcp' AND removed_at IS NULL", plugin_settings: mcpOnly, plugin_kv: `${mcpOnly} AND ${safeKv}` },
+  mcp: { plugins: "id = 'bb--mcp'", plugin_settings: mcpOnly, plugin_kv: `${mcpOnly} AND ${safeKv}` },
   projects: Object.fromEntries(projectTables.map((table) => [table, "1"])),
 };
 
-const pluginFields = ["id", "version", "enabled", "enabled_follows_default", "installed_at", "updated_at"];
-const importedPluginFields = [...pluginFields, "root_dir", "source", "source_path", "source_kind", "active_artifact_id", "removed_at"];
+const pluginFields = ["id", "version", "enabled", "installed_at", "updated_at", "source_kind"];
+const importedPluginFields = [...pluginFields, "root_dir", "source", "source_path", "active_artifact_id"];
 const secretKey = /(?:secret|password|auth(?:orization)?|credential|api[-_]?key|access[-_]?token|refresh[-_]?token)/i;
 const inProgress = new Set(["active", "pending", "starting", "stopping"]);
 const projectAppearancePlugin = "projects-as-codex";
@@ -96,8 +96,16 @@ export function schemaVersion(db: Connection) {
   return createHash("sha256").update(JSON.stringify(hashes)).digest("hex");
 }
 
+function pluginColumns(db: Connection) {
+  return new Set((db.pragma("table_info(plugins)") as { name: string }[]).map(({ name }) => name));
+}
+
+function activePlugins(db: Connection, where: string) {
+  return pluginColumns(db).has("removed_at") ? `${where} AND removed_at IS NULL` : where;
+}
+
 export function pluginRoots(db: Connection) {
-  return new Map((db.prepare(`SELECT id, root_dir FROM plugins WHERE ${pluginState} AND source_kind <> 'builtin'`).all() as Row[])
+  return new Map((db.prepare(`SELECT id, root_dir FROM plugins WHERE ${activePlugins(db, portablePluginRows)} AND source_kind <> 'builtin'`).all() as Row[])
     .map((row) => [slugSchema.parse(row.id), String(row.root_dir)]));
 }
 
@@ -107,7 +115,7 @@ export function isPortablePlugin(id: unknown): id is string {
 }
 
 export function pluginRegistrations(db: Connection) {
-  return (db.prepare(`SELECT id, root_dir, source_kind FROM plugins WHERE ${pluginState}`).all() as {
+  return (db.prepare(`SELECT id, root_dir, source_kind FROM plugins WHERE ${activePlugins(db, portablePluginRows)}`).all() as {
     id: string; root_dir: string; source_kind: string | null;
   }[])
     .filter(({ id }) => isPortablePlugin(id));
@@ -168,14 +176,18 @@ export function exportTables(db: Connection, selection: Category[], paths: Expor
         }
         continue;
       }
-      let rows = db.prepare(`SELECT * FROM ${table} WHERE ${where}`).all() as Row[];
+      const filter = table === "plugins" ? activePlugins(db, where) : where;
+      let rows = db.prepare(`SELECT * FROM ${table} WHERE ${filter}`).all() as Row[];
       if (category === "plugins") rows = rows.filter((row) => typeof row.id === "string" && files.has(row.id));
       if (category === "pluginSettings") rows = rows.filter((row) => {
         const id = settingOwner(table, row);
         const project = appearanceOwner(table, row);
         return typeof id === "string" && settings.has(id) && (!ids || project === undefined || ids.has(project));
       });
-      if (table === "plugins") rows = rows.map((row) => Object.fromEntries([...pluginFields, "source_kind"].map((key) => [key, row[key]])));
+      if (table === "plugins") rows = rows.map((row) => ({
+        ...Object.fromEntries(pluginFields.map((key) => [key, row[key]])),
+        enabled_follows_default: row.enabled_follows_default ?? 0,
+      }));
       data[table] = rows.map((row) => transformRow(row, table, category, (text) => paths.encode(text, category), true));
     }
     tables.set(category, data);
@@ -224,22 +236,27 @@ function insertRows(db: Connection, table: string, rows: Row[]) {
 }
 
 function pluginRows(db: Connection, rows: Row[], profile: Profile, category: Category, hasSource: (id: string) => boolean) {
-  const builtIn = db.prepare("UPDATE plugins SET enabled=?, enabled_follows_default=? WHERE id=? AND source_kind='builtin'");
+  const columns = pluginColumns(db);
+  const followsDefault = columns.has("enabled_follows_default");
+  const builtIn = db.prepare(`UPDATE plugins SET enabled=?${followsDefault ? ", enabled_follows_default=?" : ""} WHERE id=? AND source_kind='builtin'`);
   const result: Row[] = [];
   for (const row of rows) {
     const id = slugSchema.parse(row.id);
     if (category === "mcp" ? id !== "bb--mcp" : !isPortablePlugin(id)) throw new Error("Unexpected plugin registration in archive.");
     if ((row.enabled !== 0 && row.enabled !== 1) || (row.enabled_follows_default !== 0 && row.enabled_follows_default !== 1)) throw new Error("Invalid plugin state in archive.");
     if (row.source_kind === "builtin") {
-      builtIn.run(row.enabled, row.enabled_follows_default, id);
+      builtIn.run(...(followsDefault ? [row.enabled, row.enabled_follows_default, id] : [row.enabled, id]));
       continue;
     }
     if (id.startsWith("bb--") || !hasSource(id) || category === "mcp") throw new Error(`Missing or invalid plugin files for ${id}.`);
     const registered = db.prepare("SELECT source_kind FROM plugins WHERE id=?").get(id) as Row | undefined;
     if (registered?.source_kind === "builtin") throw new Error(`Cannot replace bundled plugin ${id}.`);
     const root = importedPluginRoot(profile, id);
-    const registration: Row = { ...row, source_kind: "path", source: `path:${root}`, root_dir: root, source_path: root, active_artifact_id: null, removed_at: null };
-    result.push(Object.fromEntries(importedPluginFields.map((key) => [key, registration[key]])));
+    const registration: Row = { ...row, source_kind: "path", source: `path:${root}`, root_dir: root, source_path: root, active_artifact_id: null };
+    const record = Object.fromEntries(importedPluginFields.map((key) => [key, registration[key]]));
+    if (followsDefault) record.enabled_follows_default = row.enabled_follows_default;
+    if (columns.has("removed_at")) record.removed_at = null;
+    result.push(record);
   }
   insertRows(db, "plugins", result);
 }

@@ -7,9 +7,10 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { parse, stringify } from "smol-toml";
 import { readZip, writeZip } from "../archive.ts";
+import { applyTables, exportTables, pluginRoots } from "../database.ts";
 import { exportHistorySelection, standaloneProjectId, inspectionSchema, type ItemSelection } from "../model.ts";
-import type { Profile } from "../paths.ts";
-import plugin from "../server.ts";
+import { ExportPaths, type Profile } from "../paths.ts";
+import plugin, { rpcContract } from "../server.ts";
 import { exportProfile, importProfile, inspectProfile, listTransferItems } from "../transfer.ts";
 
 async function profile(home: string): Promise<Profile> {
@@ -39,6 +40,60 @@ async function skill(target: Profile, name: string, content: string) {
   await writeFile(join(dir, "reference.txt"), content);
   await writeFile(join(dir, ".env"), "private fixture");
 }
+
+test("loads settings, browses and transfers plugins with either plugin table layout", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-transfer-plugin-schema-"));
+  try {
+    await Promise.all([mkdir(join(root, "picked")), writeFile(join(root, "backup.zip"), "fixture")]);
+    for (const hasOptionalColumns of [false, true]) {
+      const target = await profile(join(root, String(hasOptionalColumns)));
+      const db = new Database(join(target.data, "bb.db"));
+      try {
+        db.exec(`
+          ALTER TABLE plugins ADD COLUMN source TEXT;
+          ALTER TABLE plugins ADD COLUMN source_path TEXT;
+          ALTER TABLE plugins ADD COLUMN active_artifact_id TEXT;
+          ALTER TABLE plugins ADD COLUMN version TEXT NOT NULL DEFAULT '1.0.0';
+          ALTER TABLE plugins ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE plugins ADD COLUMN installed_at INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE plugins ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+        `);
+        if (hasOptionalColumns) db.exec("ALTER TABLE plugins ADD COLUMN enabled_follows_default INTEGER NOT NULL DEFAULT 1");
+        else db.exec("ALTER TABLE plugins DROP COLUMN removed_at");
+        const add = db.prepare("INSERT INTO plugins (id, root_dir, source_kind) VALUES (?, ?, ?)");
+        add.run("installed-example", root, "path");
+        add.run("bundled-example", root, "builtin");
+        add.run("import-export-release", root, "path");
+        if (hasOptionalColumns) {
+          add.run("removed-example", root, "path");
+          db.exec("UPDATE plugins SET removed_at='removed' WHERE id='removed-example'");
+        }
+
+        const { bb, harness } = createFakePluginHost({ dataDir: target.data });
+        await plugin(bb);
+        const { callRpc } = harness.behavior;
+        const { plugins } = rpcContract.defaults.output.parse(await callRpc("defaults", null));
+        assert.deepEqual(plugins.map(({ id }) => id), ["bundled-example", "installed-example"]);
+        assert.deepEqual([...pluginRoots(db).keys()], ["installed-example"]);
+        const folder = rpcContract.browse.output.parse(await callRpc("browse", { path: root, kind: "folder" }));
+        assert(folder.items.some(({ label, directory }) => label === "picked" && directory));
+        assert(!folder.items.some(({ label }) => label === "backup.zip"));
+        const archive = rpcContract.browse.output.parse(await callRpc("browse", { path: root, kind: "archive" }));
+        assert(archive.items.some(({ label, directory }) => label === "backup.zip" && !directory));
+
+        const selection = { files: ["installed-example", "bundled-example", "removed-example"], settings: [] };
+        const data = exportTables(db, ["plugins"], new ExportPaths(target), selection);
+        const rows = data.get("plugins")?.plugins ?? [];
+        assert.deepEqual(rows.map(({ id }) => id).sort(), ["bundled-example", "installed-example"]);
+        assert(rows.every(({ enabled_follows_default }) => enabled_follows_default === Number(hasOptionalColumns)));
+        db.exec("UPDATE plugins SET enabled=0");
+        applyTables(db, data, target, (text) => text, (id) => id === "installed-example", selection);
+        const restored = db.prepare("SELECT id FROM plugins WHERE enabled=1 ORDER BY id").pluck().all();
+        assert.deepEqual(restored, ["bundled-example", "installed-example"]);
+      } finally { db.close(); }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("selects installed skills and connections for export and selectively merges them on import", async () => {
   const root = await mkdtemp(join(tmpdir(), "bb-transfer-items-"));
