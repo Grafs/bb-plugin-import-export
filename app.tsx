@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { definePluginApp, experimental_Icon as HostIcon, useRpc } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_Icon as HostIcon, experimental_useServers, useRpc } from "@get-bb/plugin-sdk/app";
 import { exportHistorySelection, standaloneChatsLabel, standaloneProjectId, isItemCategory, labels, pluginCategories, releasePluginId, transferCategories, type Category, type ImportPreferences, type Inspection, type ItemCategory, type ItemOptions, type ItemSelection, type Job, type PluginOption, type PluginPart, type PluginSelection, type TransferMode } from "./model.ts";
 import type { rpcContract } from "./server.ts";
 import { mountOtherSection } from "./settings-navigation.ts";
@@ -400,6 +400,7 @@ function TransferStatus({ job, mode }: { job: Job | null; mode: TransferMode }) 
 
 function ImportExport() {
   const rpc = useRpc<typeof rpcContract>();
+  const servers = experimental_useServers();
   const exportId = useId(), importId = useId(), exportTitle = useId(), importTitle = useId();
   const [folder, setFolder] = useState("");
   const [defaultFolder, setDefaultFolder] = useState("");
@@ -414,6 +415,7 @@ function ImportExport() {
   const [review, setReview] = useState<ArchiveReview>();
   const [reviewing, setReviewing] = useState(false);
   const [picker, setPicker] = useState<Picker>();
+  const [pickingFolder, setPickingFolder] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -543,6 +545,19 @@ function ImportExport() {
     else if (path !== filename) { changeFilename(path); }
   }
 
+  async function browseExportFolder() {
+    const localOrigin = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+    const localServer = servers === null || servers.servers.some((server) => server.kind === "local" && server.active);
+    if (!localOrigin || !localServer) { setPicker("folder"); return; }
+    setPickingFolder(true);
+    try {
+      const { path } = await rpc.call("pickExportFolder", { path: folder.trim() || defaultFolder });
+      if (path !== null) choose("folder", path);
+    } catch {
+      setPicker("folder");
+    } finally { setPickingFolder(false); }
+  }
+
   const history = exportHistorySelection(exportChoices.selection, exportChoices.items.projects, hasStandalone && standaloneChats);
   const exportRequest = { selection: history.selection, plugins: exportChoices.plugins, items: { ...exportChoices.items, projects: history.projects } };
 
@@ -582,7 +597,7 @@ function ImportExport() {
           <p>Save the selected data to a backup archive.</p>
         </div>
       </header>
-      <fieldset className="bie-card-body" disabled={busy || loadingPreferences}>
+      <fieldset className="bie-card-body" disabled={busy || loadingPreferences || pickingFolder}>
         <div className="bie-field">
           <div className="bie-label-row">
             <label className="bie-label" htmlFor={exportId}>Export folder</label>
@@ -593,7 +608,7 @@ function ImportExport() {
             <input id={exportId} name="export-folder" value={folder} placeholder={defaultFolder}
               onChange={(event) => { folderEdit.current++; setError(""); setFolder(event.target.value); }}
               onBlur={() => remember(folder.trim())} autoComplete="off" spellCheck={false} />
-            <button type="button" className="bie-btn" disabled={!defaultFolder} onClick={() => setPicker("folder")}>
+            <button type="button" className="bie-btn" disabled={!defaultFolder} onClick={() => void browseExportFolder()}>
               <Icon name="FolderOpen" className="bie-icon" /> Browse
             </button>
           </div>
@@ -607,7 +622,7 @@ function ImportExport() {
         <span className="bie-summary" aria-live="polite">
           {loadingPreferences ? "Loading…" : exportSummary.length ? <>Includes {exportSummary.join(", ")}</> : "Select at least one item to export."}
         </span>
-        <button className="bie-btn bie-primary" type="submit" disabled={busy || loadingPreferences || !canExport}>
+        <button className="bie-btn bie-primary" type="submit" disabled={busy || loadingPreferences || pickingFolder || !canExport}>
           <Icon name="Download" className="bie-icon" /> Export backup
         </button>
       </footer>

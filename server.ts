@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, slugSchema, transferCategories, transferSelectionSchema, type Job, type ReportProgress, type TransferMode } from "./model.ts";
-import { browse } from "./picker.ts";
+import { browse, pickWindowsExportFolder } from "./picker.ts";
 import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, listTransferItems, profileFor } from "./transfer.ts";
 
 const target = z.enum(["folder", "archive"]);
@@ -16,6 +16,7 @@ export const rpcContract = defineRpcContract({
   rememberExport: { input: exportPreferencesSchema, output: z.null() },
   rememberImport: { input: importPreferencesSchema.nullable(), output: z.null() },
   browse: { input: z.object({ path: pathSchema, kind: target }), output: z.object({ path: z.string(), parent: z.string(), items: z.array(z.object({ path: z.string(), label: z.string(), directory: z.boolean() })) }) },
+  pickExportFolder: { input: z.object({ path: pathSchema }), output: z.object({ path: z.string().nullable() }) },
   inspect: { input: z.object({ path: pathSchema }), output: inspectionSchema },
   exportStart: { input: z.object({ path: pathSchema, selection: transferSelectionSchema, plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
   importStart: { input: z.object({ path: pathSchema, fingerprint: fingerprintSchema, selection: transferSelectionSchema, paths: z.record(slugSchema, pathSchema), plugins: pluginSelectionSchema.optional(), items: itemSelectionSchema.optional() }), output: runningJobSchema },
@@ -33,6 +34,7 @@ export default async function plugin(bb: BbPluginApi) {
   const homeFolder = join(profile.home, ".bb");
   const defaultFolder = await stat(homeFolder).then((value) => value.isDirectory() ? homeFolder : profile.data, () => profile.data);
   let job: Job | null = null;
+  let runningPicker = false;
   function start(mode: TransferMode, work: (report: ReportProgress) => Promise<Job>) {
     if (job?.state === "running") throw new Error("A transfer is already running.");
     const running = { state: "running" as const, mode };
@@ -74,6 +76,12 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     },
     browse: ({ path, kind }) => browse(path, kind),
+    pickExportFolder: async ({ path }, context) => {
+      if (runningPicker) throw new Error("The export folder dialog is already open.");
+      runningPicker = true;
+      try { return { path: await pickWindowsExportFolder(path, defaultFolder, context.experimental_signal) }; }
+      finally { runningPicker = false; }
+    },
     inspect: async ({ path }) => {
       try { return await inspectProfile(profile, path, transferCategories); }
       catch (error) { throw new Error(message(error, "The archive could not be read.")); }
