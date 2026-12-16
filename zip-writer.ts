@@ -1,10 +1,12 @@
 import { ArchiveWorkers } from "./archive-workers.ts";
 import { constants } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { archiveFs } from "./archive-fs.ts";
 import { promisify } from "node:util";
 import { constants as zlibConstants, crc32, deflateRaw } from "node:zlib";
 import { type Source, verifySource } from "./backup-sources.ts";
 
+const { open } = archiveFs.promises;
 const compress = promisify(deflateRaw);
 const smallLimit = 256 * 1024;
 const u32 = 0xffffffff;

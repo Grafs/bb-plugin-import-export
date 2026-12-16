@@ -8,7 +8,8 @@ type Packed = { data: Uint8Array; checksum: number };
 // bundler's closure and helper names. File data travels only through worker messages.
 const workerProgram = String.raw`
 const { parentPort, workerData } = require("node:worker_threads");
-const { constants, openSync, closeSync, readSync, fstatSync, mkdirSync, writeFileSync } = require("node:fs");
+const { constants, openSync, closeSync, readSync, fstatSync, mkdirSync, writeFileSync } =
+  process.getBuiltinModule("original-fs") ?? require("node:fs");
 const { dirname } = require("node:path");
 const { crc32, deflateRawSync, inflateRawSync } = require("node:zlib");
 const directories = new Set();

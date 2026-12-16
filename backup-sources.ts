@@ -1,7 +1,9 @@
 import type { BigIntStats } from "node:fs";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { archiveFs } from "./archive-fs.ts";
 import { join, resolve } from "node:path";
 import { safeRelative } from "./paths.ts";
+
+const { lstat, readdir, realpath } = archiveFs.promises;
 
 export type Source = { filename: string; path: string; size: number; mode: number; dev: bigint; ino: bigint; mtimeMs: number; mtimeNs: bigint; ctimeNs: bigint };
 export type WalkOptions = { skip?: (name: string, path: string) => boolean; skipped?: (path: string) => void; followLinks?: boolean };

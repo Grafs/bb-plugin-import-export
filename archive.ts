@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { archiveFs } from "./archive-fs.ts";
 import { lstat, mkdir, open, rm, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -12,6 +12,7 @@ import { writeArchive } from "./zip-writer.ts";
 import { categorySchema, manifestSchema, type Category, type Manifest, type ReportProgress } from "./model.ts";
 import { safeRelative } from "./paths.ts";
 
+const { createWriteStream } = archiveFs;
 const manifestFile = "manifest.json";
 const maxManifestBytes = 8 * 1024 * 1024;
 const readBlockSize = 256 * 1024;

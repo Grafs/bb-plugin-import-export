@@ -5,11 +5,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { readZip, writeZip } from "../archive.ts";
+import { archiveFs } from "../archive-fs.ts";
 import { BackupSources, maxBytes } from "../backup-sources.ts";
 import type { Manifest } from "../model.ts";
 
 const manifest: Manifest = { format: "bb-import-export", version: 1, createdAt: new Date(0).toISOString(),
   platform: "win32", arch: "x64", schema: "0".repeat(64), categories: ["skills"], mappings: [], warnings: [] };
+
+test("preserves physical Electron archives in direct, parallel and streamed transfers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bb-physical-files-"));
+  const fs = archiveFs.promises;
+  try {
+    const stage = join(root, "input"), category = join(stage, "skills");
+    await mkdir(category, { recursive: true });
+    await writeFile(join(category, "data.json"), "{}");
+    const sample = process.env.BB_TEST_ASAR ? await fs.readFile(process.env.BB_TEST_ASAR) : Buffer.from("opaque");
+    for (const [name, bytes, count] of [
+      ["direct", sample, 0], ["parallel", sample, 40], ["streamed", Buffer.concat([sample, Buffer.alloc(300000)]), 0],
+    ] as const) {
+      const sources = new BackupSources();
+      const file = join(root, name + ".asar");
+      await fs.writeFile(file, bytes);
+      await sources.collect(file, "skills/app.asar");
+      assert.deepEqual([...sources.files.keys()], ["skills/app.asar"]);
+      for (let i = 0; i < count; i++) await sources.collect(file, "skills/" + i + ".asar");
+      const zip = join(root, name + ".zip");
+      await writeZip(stage, zip, manifest, sources);
+      await readZip(zip, archive => archive.extract(join(root, name), ["skills"]));
+      assert.deepEqual(await fs.readFile(join(root, name, "skills/app.asar")), bytes);
+    }
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
 
 test("round trips parallel and streamed records; checks their content before a restore", async () => {
   const root = await mkdtemp(join(tmpdir(), "bb-archive-check-"));
