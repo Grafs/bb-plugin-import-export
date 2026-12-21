@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { exportPreferencesSchema, fingerprintSchema, importPreferencesSchema, inspectionSchema, itemOptionsSchema, itemSelectionSchema, jobSchema, pathSchema, pluginOptionsSchema, pluginSelectionSchema, runningJobSchema, slugSchema, transferCategories, transferSelectionSchema, type Job, type ReportProgress, type TransferMode } from "./model.ts";
 import { browse, pickWindowsExportFolder } from "./picker.ts";
+import { importedChatInstructions } from "./portable-chats.ts";
 import { exportFolder, exportProfile, importProfile, inspectProfile, listPlugins, listTransferItems, profileFor } from "./transfer.ts";
 
 const target = z.enum(["folder", "archive"]);
@@ -31,6 +32,20 @@ const message = (error: unknown, fallback: string) => {
 
 export default async function plugin(bb: BbPluginApi) {
   const profile = await profileFor(bb.server.experimental_dataDir);
+  bb.agents.configure(({ pluginMetadata }) => ({
+    tools: [], skills: [], instructions: importedChatInstructions(pluginMetadata.portableHistory),
+  }));
+
+  async function localProviders() {
+    const [config, providers] = await Promise.all([bb.sdk.system.config(), bb.sdk.providers.list()]);
+    const preferred = config.generalSettings.defaultProviderId;
+    const available = providers.filter(p => p.available).map(p => p.id);
+    if (preferred && available.includes(preferred)) available.unshift(...available.splice(available.indexOf(preferred), 1));
+    if (!available.length) return { available };
+    const catalog = await bb.sdk.providers.models({ providerId: available[0], preferCached: true });
+    const model = catalog.models.find(entry => entry.isDefault) ?? catalog.models[0];
+    return { available, execution: model && { model: model.model, reasoningLevel: model.defaultReasoningEffort } };
+  }
   const homeFolder = join(profile.home, ".bb");
   const defaultFolder = await stat(homeFolder).then((value) => value.isDirectory() ? homeFolder : profile.data, () => profile.data);
   let job: Job | null = null;
@@ -91,7 +106,10 @@ export default async function plugin(bb: BbPluginApi) {
       await bb.storage.kv.set("exportFolder", folder);
       return { state: "exported", ...await exportProfile(profile, folder, selection, plugins, items, report) };
     }),
-    importStart: ({ path, fingerprint, selection, paths, plugins, items }) => start("import", async report => ({ state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins, items, report) })),
+    importStart: ({ path, fingerprint, selection, paths, plugins, items }) => start("import", async report => {
+      const providers = selection.includes("projects") ? await localProviders() : undefined;
+      return { state: "imported", ...await importProfile(profile, path, fingerprint, selection, paths, plugins, items, report, providers) };
+    }),
     job: () => job,
   });
 }

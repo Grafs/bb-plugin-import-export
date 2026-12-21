@@ -14,6 +14,7 @@ import { standaloneProjectId, standaloneChatsLabel, categories, isItemCategory, 
 import { defaultPath, ExportPaths, importedPluginRoot, importPaths, safeRelative, type Profile } from "./paths.ts";
 import { needsProjectParts, readProjectParts, writeProjectParts } from "./project-history.ts";
 import { exportSessions, importSessions, nativeSchema, selectSessions } from "./sessions.ts";
+import { restorePortableChats, type ImportProviders } from "./portable-chats.ts";
 
 const payload = z.object({ tables: tablesSchema, config: z.unknown().optional(), native: nativeSchema.optional() }).strict();
 const excludedState = /^(?:dist|imported-source|preserved-source|host-data|bridge-data|runtime|http-token|.*-wal|.*-shm|.*-journal)$/i;
@@ -436,7 +437,7 @@ async function validatePluginSource(id: string, folder: string, included?: (path
   }
 }
 
-export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection, itemSelection?: ItemSelection, report?: ReportProgress) {
+export async function importProfile(profile: Profile, filename: string, fingerprint: string, requested: Category[], overrides: Record<string, string>, pluginSelection?: PluginSelection, itemSelection?: ItemSelection, report?: ReportProgress, providers?: ImportProviders) {
   report?.({ phase: "Checking archive", files: 0, bytes: 0 });
   return readZip(absolute(filename), async (archive) => {
     if (archive.fingerprint !== fingerprint) throw new Error("The archive changed. Review it again before importing.");
@@ -459,6 +460,18 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
       if (projectData && items) {
         projectData.tables = selectProjectTables(projectData.tables, items.projects);
         projectData.native = selectSessions(projectData.native ?? [], projectData.tables);
+      }
+      const chats = providers && projectData && selection.includes("projects")
+        ? restorePortableChats(db, projectData.tables, projectData.native ?? [], providers, selection.includes("settings"))
+        : undefined;
+      if (chats?.repaired.length) {
+        const backup = join(profile.data, `before-chat-repair-${randomUUID()}.db`);
+        await snapshot(dbPath(profile), backup);
+        warnings.push(`Updated the provider for ${chats.repaired.length} imported chats. Database backup: ${backup}`);
+      }
+      if (chats?.skipped.size && projectData) {
+        projectData.native = selectSessions(projectData.native ?? [], projectData.tables);
+        warnings.push(`Kept ${chats.skipped.size} existing chats with their local history and sessions.`);
       }
       const projectIds = new Set(projectData?.tables.projects.map((row) => row.id));
       const threadIds = new Set(projectData?.tables.threads.map((row) => row.id));
@@ -554,6 +567,7 @@ export async function importProfile(profile: Profile, filename: string, fingerpr
 
       // Validate row constraints before applying any staged changes. Recheck them under the commit lock.
       const apply = () => {
+        chats?.check();
         applyTables(db, data, profile, decode, (id) => pluginIds.has(id), plugins, requested.includes("projects") ? items?.projects : undefined);
         if (projectAppearances.length) applyProjectAppearances(db, data.get("projects")!.projects, projectAppearances);
       };
